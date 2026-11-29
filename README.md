@@ -17,6 +17,7 @@ It is deployed **separately** from the server it tests.
 | `baseline` case (15 steps) | Built. Run against the live server (Oracle VM, behind Caddy and real HAPI) from a Windows computer on 2026-11-20: 15 of 15 passed (reported by the owner) |
 | `patient-access` case (15 steps, UC07 interaction 6) | Built. Run against the live server on 2026-11-21: it found that Caddy's plain-text 401 hid the FHIR error (step P02); after the fix the owner reports 15 of 15 |
 | `arex-callback` case (9 steps, UC04a) | Built. Run end to end on one machine against the **real server jar** (main) with a stand-in HAPI and the in-process receiver: 9 of 9 pass. **Not** run against the live server, a public receiver, or a real client's ARex server |
+| `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. **Not** run against the live server or real HAPI. It needs the server release that has `GET /ode/payer/notifications` |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
 | Teaching site, GitHub Actions, second-VM automation | Not built yet |
 
@@ -67,10 +68,20 @@ python -m tester run --case arex-callback
 
 The control token never appears in a report. Not built yet: the automation that creates the public receiver host, and a run of this case against the live server.
 
+### The `payer-notice` case
+
+Plays a referring practice that tells the member's dental plan about a referral (UC07 interaction 1). It sends a small referral whose Bundle carries the notice, then checks from the plan's side that the notice is listed and can be found again by the referral id, and that a note addressed to a clinician is not shown to the plan.
+
+**This case writes.** It stores five labelled test resources per referral (two referrals per run) and leaves receipts on the server. Every resource id and the referral id carry a random suffix, so it does not overwrite anyone's sample. Use it on a test server.
+
+```bash
+python -m tester run --case payer-notice --out results.json
+```
+
 ## Safety
 
 - The token is read from the environment only and is replaced by `***` everywhere in the report, including inside response bodies.
-- Checks are read-only. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
+- The `baseline` and `patient-access` checks are read-only; `arex-callback` and `payer-notice` write and say so. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
 - Reports name the target host only.
 
 ## Tests

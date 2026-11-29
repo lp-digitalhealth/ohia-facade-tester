@@ -1,0 +1,50 @@
+{
+ "id": "payer-notice",
+ "title": "Notice to the dental plan: a practice refers a member and tells the plan (UC07 interaction 1)",
+ "summary": "Plays the referring practice. Sends a small referral that carries a notice to the member's dental plan, then looks from the plan's side: the notice is listed, and it can be found again by the referral id. This case WRITES: it stores a few labelled test resources and leaves receipts on the server, so use it only on a test server. Every id carries a random suffix, so it never overwrites anyone's sample.",
+ "learn": "When a dentist refers a patient, the dental plan usually learns of it only when a prior authorization request or a claim arrives, with no context. In UC07 the referring practice also sends the plan a short notice at the moment of referral. The notice asks for nothing: it is not a claim and not a prior authorization request. Its value comes later, when the plan can tie the authorization request and both practices' claims back to one referral. That only works if the notice can be found again by the referral's identifier, which is what this case checks. On this server the referral and the notice use one endpoint: the notice is a FHIR Communication inside the referral Bundle, based on the referral (basedOn points at the ServiceRequest) and addressed to the plan (recipient is an Organization).",
+ "steps": [
+  {
+   "id": "N01",
+   "title": "The referral that carries the notice is accepted",
+   "expect": "POST /ode/receive/uc07 returns 200 with a Bundle of type transaction-response and an X-Receipt-Id header.",
+   "why": "The notice does not travel on its own. It is one resource in the referral's transaction Bundle, so the first thing to prove is that the server takes the whole Bundle and says where the result can be read."
+  },
+  {
+   "id": "N02",
+   "title": "The plan finds the notice by the referral id",
+   "expect": "GET /ode/payer/notifications?referralId=<the referral id> returns exactly one notice, tied to this referral's receipt, naming the plan, the member, the text sent and the ServiceRequest it is about.",
+   "why": "This is the point of the notice. A plan that later receives a prior authorization request or a claim carrying the same referral id can look the notice up and see the two belong together. The referral id is a business identifier (ServiceRequest.identifier), not the resource's technical id, because it is the value that survives on later documents."
+  },
+  {
+   "id": "N03",
+   "title": "It is not found under a different referral id",
+   "expect": "The same search with another referral id returns 200 and an empty list.",
+   "why": "A control. A search that answers with the notice whatever id is asked for would pass the previous step and still be useless, because the plan could not tell one referral from another."
+  },
+  {
+   "id": "N04",
+   "title": "The notice is at the top of the plan's list",
+   "expect": "GET /ode/payer/notifications returns the notices newest first, and the one just sent is first.",
+   "why": "A plan's staff also read notices as they arrive, without knowing a referral id in advance. The list is what the page's 'Dental plan' view shows."
+  },
+  {
+   "id": "N05",
+   "title": "A note to a clinician is not a notice to the plan",
+   "expect": "A second referral whose Communication is addressed to a practitioner is accepted, and no notice is listed for it.",
+   "why": "A Communication can be many things, such as a thank-you note between dentists. Only one that is about a referral and addressed to an organization counts as a notice to the plan. Without this rule a clinician's note could be shown to a payer."
+  },
+  {
+   "id": "N06",
+   "title": "The referral is kept exactly as it was sent",
+   "expect": "GET /ode/receipts/<receipt id>/payload returns the same bytes that were posted.",
+   "why": "The page's practice view and plan view are both drawn from what the sender posted. Keeping the bytes unchanged means anyone can compare what they sent with what the server shows, which is how interoperability problems are found."
+  },
+  {
+   "id": "N07",
+   "title": "Neither can be read without the token",
+   "expect": "The plan's list and the stored referral both answer 401 without a token, and say nothing about the member.",
+   "why": "Both hold a member's name and clinical detail. Synthetic or not, the server must treat them as it would real data."
+  }
+ ]
+}
