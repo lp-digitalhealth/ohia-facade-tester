@@ -1,0 +1,50 @@
+{
+ "id": "hie-referral",
+ "title": "A referral through the health information exchange: a pediatrician refers a child to a dentist (UC03 interaction 1)",
+ "summary": "Plays the medical sender. Posts the published UC03 referral to the server's HIE seat (\"Connie\") and checks that the exchange passed it on to the dental receiver unchanged, wrote down who sent it and who it was for, and refuses what it cannot route. This case WRITES: it stores the UC03 sample referral (the same records, with the same content, each time) and leaves a receipt and custody records on the server, so use it only on a test server.",
+ "learn": "In UC03 the pediatrician and the dentist are not connected to each other. Each is connected to Connecticut's health information exchange, and the exchange carries the referral between them. That adds a party in the middle, and two things have to hold for the receiver to trust what arrives. First, the exchange is a relay: what the dentist receives must be exactly what the pediatrician sent. Second, there must be a record of custody: who handed the referral to the exchange, who it was for, and when it was passed on. An exchange must also refuse a message it cannot route, rather than accept it and lose it. On this server the exchange works out the sender and the recipient from the referral itself: the organization behind ServiceRequest.requester and the organization behind ServiceRequest.performer.",
+ "steps": [
+  {
+   "id": "H01",
+   "title": "The exchange accepts the referral and says it was delivered",
+   "expect": "POST /hie/connie/fhir returns 200 with a Bundle of type transaction-response and an X-Route-Id header.",
+   "why": "The sender needs one clear answer from the exchange: delivered, or not. The route id is the sender's handle on the custody record, so it can ask later what happened to this message."
+  },
+  {
+   "id": "H02",
+   "title": "The custody record names the sender, the exchange and the recipient",
+   "expect": "GET /ode/hie/routes lists the route with outcome delivered, the pediatric practice as sender, the dental health center as recipient, the referral id, and a receipt on the receiving side.",
+   "why": "This is the chain of custody. If a referral goes missing, or arrives twice, this is the record that says which hop it was at and when."
+  },
+  {
+   "id": "H03",
+   "title": "The dentist received exactly what the pediatrician sent",
+   "expect": "The receipt the route points at is a UC03 receipt, and GET /ode/receipts/<receipt id>/payload returns the same bytes that were posted.",
+   "why": "An exchange that rewrites what it carries cannot be audited. Byte-for-byte equality is the strongest form of the claim that nothing was lost or altered in the middle."
+  },
+  {
+   "id": "H04",
+   "title": "A referral for an organization the exchange cannot reach is refused",
+   "expect": "The same referral addressed to an unknown organization returns 422 with an OperationOutcome, is logged with outcome no-route, and leaves no receipt.",
+   "why": "Accepting a message that cannot be delivered is the worst outcome for a patient: the sender believes the referral is on its way and nobody receives it. It is also a safety rule for the server: the exchange only ever passes messages to parties the organizer registered."
+  },
+  {
+   "id": "H05",
+   "title": "A Bundle that is not a referral is refused",
+   "expect": "A Bundle with no ServiceRequest returns 422 with an OperationOutcome that says why.",
+   "why": "The exchange reads the sender and the recipient from the referral. Without one it cannot route, and it should say so rather than guess."
+  },
+  {
+   "id": "H06",
+   "title": "The exchange and its custody log need the token",
+   "expect": "POST /hie/connie/fhir and GET /ode/hie/routes both answer 401 without a token, and the reply says nothing about the child.",
+   "why": "A referral holds a child's name and clinical detail, and the custody log shows who is referring whom. Synthetic or not, the server must treat both as it would real data."
+  },
+  {
+   "id": "H07",
+   "title": "The server's own tests see that it came through the exchange",
+   "expect": "GET /ode/tests/receiving/<receipt id> has the 'Through the HIE' tests RCV-6.1 and RCV-6.2 as pass, and no test as fail.",
+   "why": "The harness has two halves: this tester and the server's own test suites. A developer reading the server's Tests tab should see the same story this case tells."
+  }
+ ]
+}
