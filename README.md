@@ -18,6 +18,7 @@ It is deployed **separately** from the server it tests.
 | `patient-access` case (15 steps, UC07 interaction 6) | Built. Run against the live server on 2026-11-21: it found that Caddy's plain-text 401 hid the FHIR error (step P02); after the fix the owner reports 15 of 15 |
 | `arex-callback` case (9 steps, UC04a) | Built. Run end to end on one machine against the **real server jar** (main) with a stand-in HAPI and the in-process receiver: 9 of 9 pass. **Not** run against the live server, a public receiver, or a real client's ARex server |
 | `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. **Not** run against the live server or real HAPI. It needs the server release that has `GET /ode/payer/notifications` |
+| `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. **Not run against the live server.** |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
 | Teaching site, GitHub Actions, second-VM automation | Not built yet |
 
@@ -78,10 +79,22 @@ Plays a referring practice that tells the member's dental plan about a referral 
 python -m tester run --case payer-notice --out results.json
 ```
 
+### The `hie-referral` case
+
+Plays the medical sender in UC03: a pediatric practice refers a child to a dental health center through the health information exchange ("Connie"). It posts the published UC03 referral to the server's HIE seat (`POST /hie/connie/fhir`), then checks that the exchange delivered it to the dental receiver byte for byte, kept a custody record naming sender and recipient, refuses a referral it cannot route and a Bundle that is not a referral, and needs the token.
+
+With this case the harness covers the first of the three UC03 seats: **a participant who brings a dental receiver or an HIE is not covered yet**; today the server plays both of those and the tester plays the sender.
+
+**This case writes.** It stores the UC03 sample referral (44 records from `tester/data/uc03`, the published Bundle, so the same content each time) and leaves a receipt and custody records. The two refused variants add only new, randomly named records to the Bundle and are refused before anything is stored. Use it on a test server.
+
+```bash
+python -m tester run --case hie-referral --out results.json
+```
+
 ## Safety
 
 - The token is read from the environment only and is replaced by `***` everywhere in the report, including inside response bodies.
-- The `baseline` and `patient-access` checks are read-only; `arex-callback` and `payer-notice` write and say so. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
+- The `baseline` and `patient-access` checks are read-only; `arex-callback`, `payer-notice` and `hie-referral` write and say so. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
 - Reports name the target host only.
 
 ## Tests
