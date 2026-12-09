@@ -20,7 +20,8 @@ It is deployed **separately** from the server it tests.
 | `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. **Not** run against the live server or real HAPI. It needs the server release that has `GET /ode/payer/notifications` |
 | `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. **Not run against the live server.** |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
-| Teaching site, GitHub Actions, second-VM automation | Not built yet |
+| GitHub Actions | The unit tests run on every pull request (`.github/workflows/ci.yml`). The `baseline`, `patient-access`, `payer-notice` and `hie-referral` cases are run against a freshly installed server by the server repository's build |
+| Teaching site, second-VM automation | Not built yet |
 
 ## Run it
 
