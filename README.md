@@ -14,14 +14,16 @@ It is deployed **separately** from the server it tests.
 | Part | State |
 |---|---|
 | Runner, report format, redaction | Built, unit tested |
-| `baseline` case (15 steps) | Built. Run against the live server (Oracle VM, behind Caddy and real HAPI) from a Windows computer on 2026-11-20: 15 of 15 passed (reported by the owner) |
-| `patient-access` case (15 steps, UC07 interaction 6) | Built. Run against the live server on 2026-11-21: it found that Caddy's plain-text 401 hid the FHIR error (step P02); after the fix the owner reports 15 of 15 |
-| `arex-callback` case (9 steps, UC04a) | Built. Run end to end on one machine against the **real server jar** (main) with a stand-in HAPI and the in-process receiver: 9 of 9 pass. **Not** run against the live server, a public receiver, or a real client's ARex server |
-| `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. **Not** run against the live server or real HAPI. It needs the server release that has `GET /ode/payer/notifications` |
-| `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. **Not run against the live server.** |
+| `baseline` case (15 steps) | Built. Run against the live server (Oracle VM, behind Caddy and real HAPI) from a Windows computer on 2026-11-20: 15 of 15 passed (reported by the owner). Also run in the server repository's build (see below the table) |
+| `patient-access` case (15 steps, UC07 interaction 6) | Built. Run against the live server on 2026-11-21: it found that Caddy's plain-text 401 hid the FHIR error (step P02); after the fix the owner reports 15 of 15. Also run in the server repository's build (see below the table) |
+| `arex-callback` case (9 steps, UC04a) | Built. Run end to end on one machine against the **real server jar** (main) with a stand-in HAPI and the in-process receiver: 9 of 9 pass. **Not** run against the live server, a public receiver, or a real client's ARex server. **Not** in the server repository's build |
+| `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. Since then also run against a real HAPI in the server repository's build (see below the table). **Not** run against the live server. It needs the server release that has `GET /ode/payer/notifications` |
+| `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. Since then also run against a real HAPI in the server repository's build (see below the table). **Not run against the live server.** |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
-| GitHub Actions | The unit tests run on every pull request (`.github/workflows/ci.yml`). The `baseline`, `patient-access`, `payer-notice` and `hie-referral` cases are run against a freshly installed server by the server repository's build |
+| GitHub Actions in this repository | The unit tests run on every pull request and on `main` (`.github/workflows/ci.yml`) |
 | Teaching site, second-VM automation | Not built yet |
+
+**In the server repository's build.** The server repository's `Build and test` workflow (`ohia-fhir-test-server`, `.github/workflows/ci.yml`, job `stack`) checks out this repository on every pull request and on `main`, starts the whole server as `deploy/` installs it (Caddy, HAPI, PostgreSQL, facade) on the build machine, loads the patient-access data, and runs `baseline`, `patient-access`, `payer-notice` and `hie-referral`. `arex-callback` is not in that list. The server's `docs/working-together/BUILD_LOG.md` ("The first automated builds (2026-12-09)"; before 2026-12-21 this was in `CURRENT_STATE.md`) reports 15 of 15, 15 of 15, 7 of 7 and 7 of 7 for its first runs. That is a build machine, not the live server. This repository's own workflow runs only the unit tests.
 
 ## Run it
 
@@ -35,9 +37,11 @@ python -m tester run --case baseline --out results.json
 
 Exit code 0 = every step passed, 1 = a step failed, 2 = bad configuration.
 
+`BASE_URL` must start with `https://`. For a server on your own machine over plain http, also set `ALLOW_HTTP=1` (the same switch allows an http `RECEIVER_URL`).
+
 ### The `patient-access` case
 
-Plays a patient app against the server's `/patient-access/fhir` base (CARIN Blue Button 2.2.0): find the member by the payer online member ID, then read coverage and the two claims. It needs the server release that has that base (`ohia-fhir-test-server`, draft PR 39) and the payer-side data **loaded by the organizer** (`POST /ode/admin/seed-patient-access`). The tester never loads data. If it is not loaded, the lookups fail with a message that says so.
+Plays a patient app against the server's `/patient-access/fhir` base (CARIN Blue Button 2.2.0): find the member by the payer online member ID, then read coverage and the two claims. It needs the server release that has that base (`ohia-fhir-test-server`, pull request 39, merged) and the payer-side data **loaded by the organizer** (`POST /ode/admin/seed-patient-access`). The tester never loads data. If it is not loaded, the lookups fail with a message that says so.
 
 ```bash
 python -m tester run --case patient-access --out results.json
@@ -53,7 +57,7 @@ Tests the part of UC04a that comes **after** a client sends a referral: the test
 
 The receiver must be reachable **from the server**:
 
-- **Server on this machine** (local testing): nothing extra. The case starts the receiver itself on 127.0.0.1. The server must allow http and private addresses, which it does only with its two test-only flags (`facade.send.allow-http`, `facade.send.allow-private-targets`).
+- **Server on this machine** (local testing): nothing extra. The case starts the receiver itself on 127.0.0.1, on any free port (set `RECEIVER_LISTEN=host:port` to choose). `BASE_URL` must name `127.0.0.1` or `localhost`, which over http needs `ALLOW_HTTP=1`. The server must allow http and private addresses, which it does only with its two test-only flags (`facade.send.allow-http`, `facade.send.allow-private-targets`).
 - **Server elsewhere** (a deployed server): run the receiver on a public https host, and tell the case where it is.
 
 ```bash
