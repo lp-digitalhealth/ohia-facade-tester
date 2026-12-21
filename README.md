@@ -34,6 +34,8 @@ python -m tester run --case baseline --out results.json
 
 Exit code 0 = every step passed, 1 = a step failed, 2 = bad configuration.
 
+`BASE_URL` must start with `https://`. For a server on your own machine over plain http, also set `ALLOW_HTTP=1` (the same switch allows an http `RECEIVER_URL`).
+
 ### The `patient-access` case
 
 Plays a patient app against the server's `/patient-access/fhir` base (CARIN Blue Button 2.2.0): find the member by the payer online member ID, then read coverage and the two claims. It needs the server release that has that base (`ohia-fhir-test-server`, draft PR 39) and the payer-side data **loaded by the organizer** (`POST /ode/admin/seed-patient-access`). The tester never loads data. If it is not loaded, the lookups fail with a message that says so.
@@ -52,7 +54,7 @@ Tests the part of UC04a that comes **after** a client sends a referral: the test
 
 The receiver must be reachable **from the server**:
 
-- **Server on this machine** (local testing): nothing extra. The case starts the receiver itself on 127.0.0.1. The server must allow http and private addresses, which it does only with its two test-only flags (`facade.send.allow-http`, `facade.send.allow-private-targets`).
+- **Server on this machine** (local testing): nothing extra. The case starts the receiver itself on 127.0.0.1, on any free port (set `RECEIVER_LISTEN=host:port` to choose). `BASE_URL` must name `127.0.0.1` or `localhost`, which over http needs `ALLOW_HTTP=1`. The server must allow http and private addresses, which it does only with its two test-only flags (`facade.send.allow-http`, `facade.send.allow-private-targets`).
 - **Server elsewhere** (a deployed server): run the receiver on a public https host, and tell the case where it is.
 
 ```bash
