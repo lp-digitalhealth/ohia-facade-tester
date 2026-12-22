@@ -16,7 +16,7 @@ It is deployed **separately** from the server it tests.
 | Runner, report format, redaction | Built, unit tested |
 | `baseline` case (15 steps) | Built. Run against the live server (Oracle VM, behind Caddy and real HAPI) from a Windows computer on 2026-11-20: 15 of 15 passed (reported by the owner). Also run in the server repository's build (see below the table) |
 | `patient-access` case (15 steps, UC07 interaction 6) | Built. Run against the live server on 2026-11-21: it found that Caddy's plain-text 401 hid the FHIR error (step P02); after the fix the owner reports 15 of 15. Also run in the server repository's build (see below the table) |
-| `arex-callback` case (9 steps, UC04a) | Built. Run end to end on one machine against the **real server jar** (main) with a stand-in HAPI and the in-process receiver: 9 of 9 pass. **Not** run against the live server, a public receiver, or a real client's ARex server. **Not** in the server repository's build |
+| `arex-callback` case (9 steps, UC04a) | Built. Run end to end on one machine against the **real server jar** (main) with a stand-in HAPI and the in-process receiver: 9 of 9 pass. Run again on 2026-12-22, with the current UC04a sample, against the server jar (`main`) and a real HAPI on one machine: 9 of 9. **Not** run against the live server, a public receiver, or a real client's ARex server. **Not** in the server repository's build |
 | `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. Since then also run against a real HAPI in the server repository's build (see below the table). **Not** run against the live server. It needs the server release that has `GET /ode/payer/notifications` |
 | `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. Since then also run against a real HAPI in the server repository's build (see below the table). **Not run against the live server.** |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
@@ -54,6 +54,8 @@ It checks the member by business keys that the data repository defines for UC07 
 Tests the part of UC04a that comes **after** a client sends a referral: the test server calls **back** to the client's ARex server to fetch the images. This harness plays the client. It sends the sample UC04a referral with image links that point at a receiver it controls (`tester/receiver.py`), then checks what the server answered, what its receipt says, and what the receiver itself saw (a signed token request it verified with the server's public key, the manifest read, each image downloaded). It also runs two bad-sender cases: a tampered image must not be saved, and a refused token must stop the pull and be reported.
 
 **This case writes.** It stores the sample referral on the server and leaves receipts there. The sample uses the same resource ids as the UC04a sample a real tester sends, so running it overwrites that tester's copy on the same server (the known limit in the server's docs). Use it on a test server.
+
+The sample in `tester/data/uc04a/interaction-01-bundle.json` is a copy of the Bundle published in `ohia-test-data` (last copied 2026-12-22). Copy it again when the published one changes.
 
 The receiver must be reachable **from the server**:
 
