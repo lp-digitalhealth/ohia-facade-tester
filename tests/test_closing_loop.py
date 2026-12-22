@@ -24,9 +24,6 @@ class LoopAgainstAHealthyServer(unittest.TestCase):
         self.assertEqual(failed(report), set(), [s for c in report["cases"] for s in c["steps"] if not s["passed"]])
         self.assertEqual({s["id"] for s in load_case("closing-loop")["steps"]}, STEPS)
 
-    def test_a_server_that_refuses_a_changed_referral_also_passes(self):
-        self.assertEqual(failed(run(refuses_changed_referral=True)), set())
-
     def test_the_token_never_appears_in_the_report(self):
         self.assertNotIn(TOKEN, str(run()))
 
@@ -49,6 +46,9 @@ class EachStepFailsWhenItsRuleIsBroken(unittest.TestCase):
 
     def test_a_changed_referral_that_passes_unnoticed(self):
         self.assertEqual(failed(run(ignore_referral=True)), {"L06"})
+
+    def test_a_server_that_refuses_a_changed_referral(self):
+        self.assertEqual(failed(run(refuses_changed_referral=True)), {"L06"})
 
     def test_a_note_listed_as_a_result_that_passes(self):
         self.assertEqual(failed(run(ignore_notes=True)), {"L07"})

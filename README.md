@@ -56,7 +56,7 @@ Tests the part of UC04a that comes **after** a client sends a referral: the test
 
 **This case writes.** It stores the sample referral on the server and leaves receipts there. The sample uses the same resource ids as the UC04a sample a real tester sends, so running it overwrites that tester's copy on the same server (the known limit in the server's docs). Use it on a test server.
 
-The sample in `tester/data/uc04a/interaction-01-bundle.json` is a copy of the Bundle published in `ohia-test-data` (last copied 2026-12-22). Copy it again when the published one changes.
+The sample in `tester/data/uc04a/interaction-01-bundle.json` is a copy of the Bundle published in `ohia-test-data` (last copied 2026-12-22, with the HL7 guide addresses). Copy it again when the published one changes.
 
 The receiver must be reachable **from the server**:
 
@@ -89,7 +89,7 @@ python -m tester run --case payer-notice --out results.json
 
 ### The `closing-loop` case
 
-Plays **both** practices, because the server does not act as the treating practice over the wire. It sends a referral, checks that it is not yet judged as closed, then sends the result back and checks that the server's six closing-the-loop tests (`RCV-5.1` to `RCV-5.6`) pass and that it now holds an active referral and a completed Task. It also sends three results that each break one rule and checks that each is reported. A result that marks the referral completed passes whether the server refuses it or accepts it and fails `RCV-5.6`, because that choice is not settled. It does not test status updates sent from the server to the referring practice.
+Plays **both** practices, because the server does not act as the treating practice over the wire. It sends a referral, checks that it is not yet judged as closed, then sends the result back and checks that the server's six closing-the-loop tests (`RCV-5.1` to `RCV-5.6`) pass and that it now holds an active referral and a completed Task. It also sends three results that each break one rule and checks that each is reported. A result that marks the referral completed must be accepted and fail `RCV-5.6`: the server reports the change and does not refuse it. It does not test status updates sent from the server to the referring practice.
 
 **This case writes.** It stores labelled test resources (four referrals per run) and leaves receipts on the server. Every resource id and the referral id carry a random suffix. On the server's page these receipts show failed tests for the attachment list and the plan notice (`RCV-2.1`, `RCV-4.1`): these small records carry neither.
 
