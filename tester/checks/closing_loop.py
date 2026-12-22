@@ -21,7 +21,7 @@ from .baseline import _status
 
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 REFERRAL_ID_SYSTEM = "urn:ohia:referral-id"
-SUB_STATUS = "http://ohia-codes.org/CodeSystem/ode-referral-sub-status"
+SUB_STATUS = "http://hl7.org/fhir/us/ode/CodeSystem/ode-referral-sub-status"
 CLOSING = "RCV-5"
 FHIR = {"Content-Type": "application/fhir+json", "Accept": "application/fhir+json"}
 
@@ -224,28 +224,23 @@ def server_holds_an_active_referral_and_a_completed_task(ctx: Context) -> Outcom
     return Outcome(ex, problems)
 
 
-def _broken_result(ctx: Context, test_id: str, why: str, *, may_refuse: bool = False, **change: Any) -> Outcome:
-    """Sends a result that breaks one rule. The server must say so in that test (or, where allowed, refuse it)."""
+def _broken_result(ctx: Context, test_id: str, why: str, **change: Any) -> Outcome:
+    """Sends a result that breaks one rule. The server must accept it and say so in that test."""
     problems: list[str] = []
     ex = _post(ctx, build_result(uuid.uuid4().hex[:12], **change))
-    if may_refuse and ex.status in (400, 422):
-        body = ex.json()
-        if not isinstance(body, dict) or body.get("resourceType") != "OperationOutcome":
-            problems.append("A refusal should say why in an OperationOutcome.")
-        return Outcome(ex, problems, note="refused")
     rid = _accepted(ex, problems)
     if rid is None:
         return Outcome(ex, problems)
     ex, results = _tests(ctx, rid, problems)
     if results is not None and results.get(test_id) != "fail":
         problems.append(f"{why} {test_id} should fail, got {results.get(test_id)!r}.")
-    return Outcome(ex, problems, note="accepted and reported" if may_refuse else "")
+    return Outcome(ex, problems)
 
 
 @check("L06")
-def changed_referral_does_not_pass_unnoticed(ctx: Context) -> Outcome:
+def changed_referral_is_accepted_and_reported(ctx: Context) -> Outcome:
     return _broken_result(ctx, f"{CLOSING}.6", "The treating practice marked the referral completed.",
-                          may_refuse=True, referral_status="completed")
+                          referral_status="completed")
 
 
 @check("L07")

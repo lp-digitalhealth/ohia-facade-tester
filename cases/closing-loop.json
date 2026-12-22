@@ -36,9 +36,9 @@
   },
   {
    "id": "L06",
-   "title": "A result that changes the referral does not pass unnoticed",
-   "expect": "A result whose ServiceRequest is completed is either refused with an OperationOutcome, or accepted with RCV-5.6 failed.",
-   "why": "Treating software often marks the referral completed. The server currently accepts that and reports it. Whether it should refuse is not settled, so either answer passes; silence does not."
+   "title": "A result that changes the referral is accepted and reported",
+   "expect": "A result whose ServiceRequest is completed is accepted, and RCV-5.6 fails.",
+   "why": "Treating software often marks the referral completed. The server does not refuse the Bundle: it accepts it and reports the change, so the result is not lost."
   },
   {
    "id": "L07",
