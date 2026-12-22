@@ -19,6 +19,7 @@ It is deployed **separately** from the server it tests.
 | `arex-callback` case (9 steps, UC04a) | Built. Run end to end on one machine against the **real server jar** (main) with a stand-in HAPI and the in-process receiver: 9 of 9 pass. Run again on 2026-12-22, with the current UC04a sample, against the server jar (`main`) and a real HAPI on one machine: 9 of 9. **Not** run against the live server, a public receiver, or a real client's ARex server. **Not** in the server repository's build |
 | `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. Since then also run against a real HAPI in the server repository's build (see below the table). **Not** run against the live server. It needs the server release that has `GET /ode/payer/notifications` |
 | `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. Since then also run against a real HAPI in the server repository's build (see below the table). **Not run against the live server.** |
+| `closing-loop` case (9 steps) | Built, unit tested. Run on 2026-12-22 against the whole server as `deploy/` installs it (Caddy, HAPI, PostgreSQL, server jar from `main`) on one machine: 9 of 9. **Not** run against the live server. **Not** in the server repository's build |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
 | GitHub Actions in this repository | The unit tests run on every pull request and on `main` (`.github/workflows/ci.yml`) |
 | Teaching site, second-VM automation | Not built yet |
@@ -86,6 +87,16 @@ Plays a referring practice that tells the member's dental plan about a referral 
 python -m tester run --case payer-notice --out results.json
 ```
 
+### The `closing-loop` case
+
+Plays **both** practices, because the server does not act as the treating practice over the wire. It sends a referral, checks that it is not yet judged as closed, then sends the result back and checks that the server's six closing-the-loop tests (`RCV-5.1` to `RCV-5.6`) pass and that it now holds an active referral and a completed Task. It also sends three results that each break one rule and checks that each is reported. A result that marks the referral completed passes whether the server refuses it or accepts it and fails `RCV-5.6`, because that choice is not settled. It does not test status updates sent from the server to the referring practice.
+
+**This case writes.** It stores labelled test resources (four referrals per run) and leaves receipts on the server. Every resource id and the referral id carry a random suffix. On the server's page these receipts show failed tests for the attachment list and the plan notice (`RCV-2.1`, `RCV-4.1`): these small records carry neither.
+
+```bash
+python -m tester run --case closing-loop --out results.json
+```
+
 ### The `hie-referral` case
 
 Plays the medical sender in UC03: a pediatric practice refers a child to a dental health center through the health information exchange ("Connie"). It posts the published UC03 referral to the server's HIE seat (`POST /hie/connie/fhir`), then checks that the exchange delivered it to the dental receiver byte for byte, kept a custody record naming sender and recipient, refuses a referral it cannot route and a Bundle that is not a referral, and needs the token.
@@ -101,7 +112,7 @@ python -m tester run --case hie-referral --out results.json
 ## Safety
 
 - The token is read from the environment only and is replaced by `***` everywhere in the report, including inside response bodies.
-- The `baseline` and `patient-access` checks are read-only; `arex-callback`, `payer-notice` and `hie-referral` write and say so. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
+- The `baseline` and `patient-access` checks are read-only; `arex-callback`, `payer-notice`, `hie-referral` and `closing-loop` write and say so. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
 - Reports name the target host only.
 
 ## Tests
