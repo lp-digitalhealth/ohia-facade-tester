@@ -1,0 +1,62 @@
+{
+ "id": "closing-loop",
+ "title": "Closing the loop: a referral goes out and the result comes back",
+ "summary": "Plays both practices. Sends a small referral, then the treating practice's result, and checks what the server says about it and what it holds. It also sends results that break one rule, to see that each is reported. This case WRITES: it stores labelled test resources and leaves receipts on the server, so use it only on a test server. Every id carries a random suffix, so it never overwrites anyone's sample.",
+ "learn": "A referral is not finished when it is sent. It is finished when the referring practice learns what happened. Under HL7 Clinical Order Workflows the request (ServiceRequest) belongs to the practice that created it, and the work is tracked on a separate Task that the treating practice updates. So the result comes back as a completed Task whose output points at what was done, while the referral itself stays as it was sent. This server does not play the treating practice over the wire, so the harness sends both messages. It tests how the server receives and judges a result; it does not test a status feed from the server to the sender.",
+ "steps": [
+  {
+   "id": "L01",
+   "title": "The referral is accepted",
+   "expect": "POST /ode/receive/uc07 returns 200 with a Bundle of type transaction-response and an X-Receipt-Id header.",
+   "why": "The loop starts with the referring practice pushing a copy of the referral: an active ServiceRequest, which only that practice may change, and a Task that tracks who is doing what with it."
+  },
+  {
+   "id": "L02",
+   "title": "An open referral is not reported as closed",
+   "expect": "GET /ode/tests/receiving/{receipt id} for the referral has no closing-the-loop tests (RCV-5).",
+   "why": "Nothing has been done yet. If the server judged this as a result, its closing tests would mean nothing."
+  },
+  {
+   "id": "L03",
+   "title": "The result is accepted",
+   "expect": "The treating practice's Bundle, with a completed Task, is answered with 200, a transaction-response and a new receipt id.",
+   "why": "The treating practice pushes back the same referral, the Task now completed, and what it did: the procedure, the treatment summary and a courtesy note."
+  },
+  {
+   "id": "L04",
+   "title": "The result passes every closing test",
+   "expect": "RCV-5.1 to RCV-5.6 all pass.",
+   "why": "A complete result says how it ended, carries the summary and what was done, lists its results on the Task, keeps the courtesy note out of the clinical record and leaves the referral as it was sent."
+  },
+  {
+   "id": "L05",
+   "title": "The server holds an active referral and a completed Task",
+   "expect": "GET /fhir/ServiceRequest/{id} shows status active, and GET /fhir/Task/{id} shows status completed.",
+   "why": "The end of the work is reported on the Task. The referral stays active until the referring practice, which created it, completes it (HL7 Clinical Order Workflows)."
+  },
+  {
+   "id": "L06",
+   "title": "A result that changes the referral does not pass unnoticed",
+   "expect": "A result whose ServiceRequest is completed is either refused with an OperationOutcome, or accepted with RCV-5.6 failed.",
+   "why": "Treating software often marks the referral completed. The server currently accepts that and reports it. Whether it should refuse is not settled, so either answer passes; silence does not."
+  },
+  {
+   "id": "L07",
+   "title": "A courtesy note listed as a result is reported",
+   "expect": "RCV-5.5 fails when Task.output names a note from one clinician to another.",
+   "why": "A thank-you note filed as clinical documentation pollutes the patient's chart."
+  },
+  {
+   "id": "L08",
+   "title": "A result that lists no results is reported",
+   "expect": "RCV-5.4 fails when the completed Task has no output.",
+   "why": "Task.output is how the referring system finds what came back without searching the whole Bundle."
+  },
+  {
+   "id": "L09",
+   "title": "The test results need the token",
+   "expect": "GET /ode/tests/receiving/{receipt id} without a token returns 401.",
+   "why": "Test results quote what was sent, including patient details."
+  }
+ ]
+}
