@@ -56,7 +56,7 @@ Tests the part of UC04a that comes **after** a client sends a referral: the test
 
 **This case writes.** It stores the sample referral on the server and leaves receipts there. The sample uses the same resource ids as the UC04a sample a real tester sends, so running it overwrites that tester's copy on the same server (the known limit in the server's docs). Use it on a test server.
 
-The sample in `tester/data/uc04a/interaction-01-bundle.json` is a copy of the Bundle published in `ohia-test-data` (last copied 2026-12-23, with the profiles of the ODE guide). Copy it again when the published one changes.
+The sample in `tester/data/uc04a/interaction-01-bundle.json` is a copy of the Bundle published in `ohia-test-data` (last copied 2026-12-25). Copy it again when the published one changes.
 
 The receiver must be reachable **from the server**:
 
