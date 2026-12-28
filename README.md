@@ -28,7 +28,12 @@ It is deployed **separately** from the server it tests.
 
 ## Run it
 
+You need Python 3 and Git.
+
 ```bash
+git clone https://github.com/lp-digitalhealth/ohia-facade-tester.git
+cd ohia-facade-tester
+python -m tester load                     # the use cases, from ohia-test-data
 pip install -r requirements.txt          # PyJWT and cryptography: only the arex-callback case needs them
 export BASE_URL=https://your-server.example.org     # server root, no /fhir
 export API_TOKEN=...                                  # never put this on the command line
@@ -40,9 +45,38 @@ Exit code 0 = every step passed, 1 = a step failed, 2 = bad configuration.
 
 `BASE_URL` must start with `https://`. For a server on your own machine over plain http, also set `ALLOW_HTTP=1` (the same switch allows an http `RECEIVER_URL`).
 
+### The use cases: `load`
+
+The cases use the published use cases of [`ohia-test-data`](https://github.com/lp-digitalhealth/ohia-test-data). They are not kept in this repository. `load` fetches them into the folder `test-data/`; after that the cases need no network for them.
+
+| Command | What it does |
+|---|---|
+| `python -m tester load` | Loads all use cases, or loads them again |
+| `python -m tester load uc03 uc08` | Only these |
+| `python -m tester load --version main` | The newest version, or a commit that you name |
+| `python -m tester load --show` | Only shows which use cases and which version you have |
+
+Without `--version` you get the version that the cases are checked with (`CHECKED_VERSION` in `tester/testdata.py`). `load` writes to no server. A case whose use case is not loaded does not run, and names the command. A report says which version was used.
+
+### Put the use cases on your own FHIR server: `load-into-server`
+
+This is a command of its own. No case and no other command does this. **It writes: use it only for a test server, never for one with real patients.** It shows the address and the use cases, and writes only after you type `yes`.
+
+```bash
+python -m tester load uc08
+python -m tester load-into-server uc08 --server http://localhost:8080/fhir --up-to 4
+```
+
+- `--up-to 4` stops at interaction 4. Without it you get all of them.
+- If the server wants a token, set it as `FHIR_TOKEN`. Never put it on the command line.
+- Run it again to put the published records back. It adds none, and it removes none: records from a later interaction, or that you made yourself, stay.
+- It reads each record back, and names each one that the server refused.
+- Several use cases share some records (the same id). It says so when their content differs: the last one stays. Use a server for each use case if that matters.
+- Some records are active Subscriptions. It shows where your server would send notices.
+
 ### The `patient-access` case
 
-Plays a patient app against the server's `/patient-access/fhir` base (CARIN Blue Button 2.2.0): find the member by the payer online member ID, then read coverage and the two claims. It needs the server release that has that base (`ohia-fhir-test-server`, pull request 39, merged) and the payer-side data **loaded by the organizer** (`POST /ode/admin/seed-patient-access`). The tester never loads data. If it is not loaded, the lookups fail with a message that says so.
+Plays a patient app against the server's `/patient-access/fhir` base (CARIN Blue Button 2.2.0): find the member by the payer online member ID, then read coverage and the two claims. It needs the server release that has that base (`ohia-fhir-test-server`, pull request 39, merged) and the payer-side data **loaded by the organizer** (`POST /ode/admin/seed-patient-access`). This case does not load it. If it is not loaded, the lookups fail with a message that says so.
 
 ```bash
 python -m tester run --case patient-access --out results.json
@@ -56,7 +90,7 @@ Tests the part of UC04a that comes **after** a client sends a referral: the test
 
 **This case writes.** It stores the sample referral on the server and leaves receipts there. The sample uses the same resource ids as the UC04a sample a real tester sends, so running it overwrites that tester's copy on the same server (the known limit in the server's docs). Use it on a test server.
 
-The sample in `tester/data/uc04a/interaction-01-bundle.json` is a copy of the Bundle published in `ohia-test-data` (last copied 2026-12-26). Copy it again when the published one changes.
+The sample is the Bundle published in `ohia-test-data`: run `python -m tester load uc04a` first.
 
 The receiver must be reachable **from the server**:
 
@@ -103,7 +137,7 @@ Plays the medical sender in UC03: a pediatric practice refers a child to a denta
 
 With this case the harness covers the first of the three UC03 seats: **a participant who brings a dental receiver or an HIE is not covered yet**; today the server plays both of those and the tester plays the sender.
 
-**This case writes.** It stores the UC03 sample referral (44 records from `tester/data/uc03`, the published Bundle, so the same content each time) and leaves a receipt and custody records. The two refused variants add only new, randomly named records to the Bundle and are refused before anything is stored. Use it on a test server.
+**This case writes.** It stores the UC03 sample referral (44 records, the published Bundle, so the same content each time; run `python -m tester load uc03` first) and leaves a receipt and custody records. The two refused variants add only new, randomly named records to the Bundle and are refused before anything is stored. Use it on a test server.
 
 ```bash
 python -m tester run --case hie-referral --out results.json
@@ -118,6 +152,7 @@ python -m tester run --case hie-referral --out results.json
 ## Tests
 
 ```bash
+python -m tester load
 python -m unittest discover -s . -t .
 ```
 
@@ -125,6 +160,6 @@ The unit tests run against a local model of the server (`tests/fake_server.py`) 
 
 ## Adding a case
 
-1. Add `cases/<id>.json` with `id`, `title`, and `steps` (each with `id`, `title`, `expect`, `why`).
+1. Add `cases/<id>.json` with `id`, `title`, `needs` (the use cases that it reads, if any), and `steps` (each with `id`, `title`, `expect`, `why`).
 2. Add a check function for each step id in `tester/checks/` using `@check("<id>")`.
 3. `tests/test_baseline.py` fails if a step has no check, or a check has no step.
