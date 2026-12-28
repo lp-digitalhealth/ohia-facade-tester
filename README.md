@@ -70,7 +70,8 @@ python -m tester load-into-server uc08 --server http://localhost:8080/fhir --up-
 - `--up-to 4` stops at interaction 4. Without it you get all of them.
 - If the server wants a token, set it as `FHIR_TOKEN`. Never put it on the command line.
 - Run it again to put the published records back. It adds none, and it removes none: records from a later interaction, or that you made yourself, stay.
-- It reads each record back, and names each one that the server refused.
+- It reads each record back. It names each one that the server refused, does not give back, or changed.
+- It loads the records of the interactions' Bundles. A few published records are in none, such as UC07's subscription for the child's parent and the records of its `provider-access` folder: load those by hand if you need them.
 - Several use cases share some records (the same id). It says so when their content differs: the last one stays. Use a server for each use case if that matters.
 - Some records are active Subscriptions. It shows where your server would send notices.
 
@@ -99,6 +100,7 @@ The receiver must be reachable **from the server**:
 
 ```bash
 # on the public host (behind https, for example Caddy proxying to this port)
+python -m tester load uc04a
 export BASE_URL=https://the-test-server.example.org      # so the receiver can read the server's public key
 export RECEIVER_CONTROL_TOKEN=...                         # long random; lets the case read and steer this receiver
 python -m tester receiver --listen 127.0.0.1:8080 --public-url https://receiver.example.org

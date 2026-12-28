@@ -6,6 +6,8 @@ its FHIR files and its 360X messages as published. After that no network is need
 
 from __future__ import annotations
 
+import gzip
+import http.client
 import io
 import json
 import os
@@ -16,6 +18,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -41,7 +44,7 @@ def fetch(version: str) -> bytes:
             return answer.read()
     except urllib.error.HTTPError as e:
         raise DataError(f"ohia-test-data has no version '{version}'." if e.code == 404 else f"GitHub answered {e.code}. Try again later.") from e
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise DataError(f"GitHub can not be reached: {getattr(e, 'reason', e)}") from e
 
 
@@ -49,7 +52,7 @@ def unpack(archive: bytes) -> tuple[str, dict[str, dict[str, bytes]]]:
     """(commit, use case -> path here -> content), from GitHub's archive of one version."""
     found: dict[str, dict[str, bytes]] = {}
     try:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(archive))) as tar:
             commit = tar.pax_headers.get("comment", "")
             for member in tar:
                 parts = PurePosixPath(member.name).parts[2:]        # without <repository>/2026-CMS-Connectathon
@@ -62,7 +65,7 @@ def unpack(archive: bytes) -> tuple[str, dict[str, dict[str, bytes]]]:
                             # The 360X files of a use case can stand in more than one folder: keep their names
                             path = "/".join((name, *((folder,) if name == "360x" else ()), *inside))
                             found.setdefault(use_case[1], {})[path] = tar.extractfile(member).read()
-    except (tarfile.TarError, OSError, EOFError) as e:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as e:
         raise DataError(f"The download is damaged: {e}. Load it again.") from e
     if not re.fullmatch(r"[0-9a-f]{40}", commit) or not found:
         raise DataError("The download is not a version of ohia-test-data that this tester can read.")
@@ -79,20 +82,34 @@ def load(use_cases: list[str], version: str = CHECKED_VERSION, folder: Path | No
     unknown = [u for u in use_cases if u not in found]
     if unknown:
         raise DataError(f"There is no use case {', '.join(unknown)}. There are: {', '.join(sorted(found))}.")
-    folder.mkdir(parents=True, exist_ok=True)
     done = {}
     for use_case in sorted(set(use_cases) or found):
-        with tempfile.TemporaryDirectory(dir=folder, prefix=".loading-") as temporary:
-            new = Path(temporary) / use_case
-            for path, content in found[use_case].items():
-                (new / path).parent.mkdir(parents=True, exist_ok=True)
-                (new / path).write_bytes(content)
-            (new / "version.json").write_text(json.dumps({"commit": commit}) + "\n", encoding="utf-8")
-            if (folder / use_case).exists():
-                os.replace(folder / use_case, Path(temporary) / "old")
-            os.replace(new, folder / use_case)
+        try:
+            _put(folder, use_case, found[use_case], commit)
+        except OSError as e:
+            raise DataError(f"{use_case} can not be written to {folder}: {e}. "
+                            f"Loaded before that: {', '.join(done) or 'none'}. The others are as they were.") from e
         done[use_case] = commit
     return done
+
+
+def _put(folder: Path, use_case: str, files: dict[str, bytes], commit: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".loading-") as temporary:
+        new = Path(temporary) / use_case
+        for path, content in files.items():
+            (new / path).parent.mkdir(parents=True, exist_ok=True)
+            (new / path).write_bytes(content)
+        (new / "version.json").write_text(json.dumps({"commit": commit}) + "\n", encoding="utf-8")
+        old = Path(temporary) / "old"
+        if (folder / use_case).exists():
+            os.replace(folder / use_case, old)
+        try:
+            os.replace(new, folder / use_case)
+        except OSError:
+            if old.exists():        # else it is deleted with the temporary folder
+                os.replace(old, folder / use_case)
+            raise
 
 
 def loaded(folder: Path | None = None) -> dict[str, str]:

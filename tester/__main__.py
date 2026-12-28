@@ -59,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     held = testdata.loaded()
-    needed = {u: c for c in ids for u in load_case(c).get("needs", [])}
+    # With a receiver on another machine, that one holds the use case
+    needed = {u: c for c in ids if not (c == "arex-callback" and cfg.receiver_url) for u in load_case(c).get("needs", [])}
     missing = sorted(set(needed) - set(held))
     if missing:
         for u in missing:
@@ -96,6 +97,8 @@ def _load_into_server(args) -> int:
     use_cases = list(testdata.loaded()) if args.use_case == ["all"] else args.use_case
     if not use_cases:
         raise testdata.DataError("No use case is loaded. Load them first: python -m tester load")
+    if args.use_case == ["all"] and args.up_to is not None:
+        raise Refused("--up-to needs the use cases by name: they do not have the same interactions.")
     if args.use_case == ["all"]:        # the ones that have FHIR records
         use_cases = [u for u in use_cases if u == "g10" or testdata.interactions(u)]
     return 0 if load_into(args.server, use_cases, args.up_to, token=(os.environ.get("FHIR_TOKEN") or "").strip()) else 1

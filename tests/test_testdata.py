@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tester import testdata
+from tester import runner, testdata
 from tester.__main__ import main
 
 OLD, NEW = "a" * 40, "b" * 40
@@ -75,6 +75,33 @@ class Load(unittest.TestCase):
                 testdata.load(use_cases, archive=data)
             self.assertEqual({"uc03": OLD, "uc08": OLD}, testdata.loaded())
 
+    def test_a_failure_while_writing_keeps_what_was_there(self):
+        testdata.load([], archive=sample())
+        real = testdata.os.replace
+
+        def fails(a, b):
+            if Path(a).name == "uc08" and Path(a).parent != self.folder:      # the new files, on their way in
+                raise PermissionError("in use")
+            real(a, b)
+        with mock.patch.object(testdata.os, "replace", fails), self.assertRaisesRegex(testdata.DataError, "uc08.*before that: uc03"):
+            testdata.load([], archive=sample("2", NEW))
+        self.assertEqual({"uc03": NEW, "uc08": OLD}, testdata.loaded())
+
+    def test_a_changed_byte_in_the_download_is_found(self):
+        data = bytearray(sample())
+        data[-6] ^= 1       # in the checksum
+        with self.assertRaisesRegex(testdata.DataError, "damaged"):
+            testdata.load([], archive=bytes(data))
+
+    def test_a_cut_connection_is_a_message(self):
+        with mock.patch.object(testdata.urllib.request, "urlopen", side_effect=testdata.http.client.IncompleteRead(b"")), \
+                self.assertRaisesRegex(testdata.DataError, "can not be reached"):
+            testdata.fetch("main")
+
+    def test_show_loads_nothing(self):
+        with mock.patch.object(testdata, "fetch", side_effect=AssertionError):
+            self.assertEqual((0, "No use case is loaded.\n", ""), self.run_main("load", "--show"))
+
     def test_a_version_can_not_point_somewhere_else(self):
         for version in ("../../other/repo/tar.gz/main", "-x", "", "a b"):
             with self.assertRaises(testdata.DataError):
@@ -99,8 +126,20 @@ class Load(unittest.TestCase):
         self.assertIn("python -m tester load uc03", err)
         run.assert_not_called()
 
+    def test_a_run_says_which_version_it_used(self):
+        testdata.load([], archive=sample())
+        out_file = self.folder.parent / "report.json"
+        report = {"summary": {"failed": 0}}
+        with mock.patch.dict("os.environ", {"BASE_URL": "https://server.example.org", "API_TOKEN": "t"}), \
+                mock.patch("tester.__main__.run_cases", return_value=report), mock.patch("tester.__main__._print"):
+            code, out, _ = self.run_main("run", "--case", "hie-referral", "--out", str(out_file))
+        self.assertEqual(0, code)
+        self.assertIn("Note: uc03 is version aaaaaaa", out)
+        self.assertEqual({"uc03": OLD}, json.loads(out_file.read_text())["test_data"])
+
     def test_each_case_names_what_it_uses(self):
-        """With only what a case needs, its data can be read; without it, not."""
+        self.assertEqual({"hie-referral": ["uc03"], "arex-callback": ["uc04a"]},
+                         {c: needs for c in runner.available_cases() if (needs := runner.load_case(c).get("needs"))})
         from tester.checks.hie_referral import referral_bundle
         from tester.receiver import build_payload
         with self.assertRaisesRegex(testdata.DataError, "load uc03"):

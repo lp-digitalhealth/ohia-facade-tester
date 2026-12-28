@@ -7,16 +7,16 @@ For test servers only: it replaces records that have the same id.
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from . import testdata
-from .exchange import Exchange, HttpClient
+from .exchange import THIS_COMPUTER, Exchange, HttpClient
 
 FHIR = {"Content-Type": "application/fhir+json", "Accept": "application/fhir+json", "Prefer": "return=minimal"}
-LOCAL = ("localhost", "127.0.0.1", "::1")
 
 
 class Refused(Exception):
@@ -25,10 +25,14 @@ class Refused(Exception):
 
 def check_address(server: str) -> str:
     server = server.strip().rstrip("/")
-    parts = urlsplit(server)
-    if parts.scheme not in ("https", "http") or not parts.hostname or parts.query or parts.fragment or parts.username:
+    try:
+        parts = urlsplit(server)
+        good = parts.scheme in ("https", "http") and parts.hostname and parts.port != 0
+    except ValueError:
+        good = False
+    if not good or re.search(r"[^!-~]|[?#@]", server):
         raise Refused("--server must be the base address of a FHIR server, for example http://localhost:8080/fhir")
-    if parts.scheme == "http" and parts.hostname not in LOCAL:
+    if parts.scheme == "http" and parts.hostname not in THIS_COMPUTER:
         raise Refused("A server that is not on this computer must be reached by https.")
     return server
 
@@ -60,6 +64,8 @@ def load_into(server: str, use_cases: list[str], up_to: int | None, *, token: st
               say: Callable[[str], None] = print, http: HttpClient | None = None, folder: Path | None = None) -> bool:
     """True if every record is on the server."""
     server, http = check_address(server), http or HttpClient(timeout=300)
+    if re.search(r"[^!-~]", token):
+        raise Refused("FHIR_TOKEN holds a space, a line break or another character that a token can not have.")
     held = testdata.loaded(folder)
     sets = {u: entries_of(u, up_to, folder) for u in dict.fromkeys(use_cases)}
 
@@ -96,48 +102,113 @@ def load_into(server: str, use_cases: list[str], up_to: int | None, *, token: st
 
 
 def _write(server: str, use_case: str, entries: dict[str, dict[str, Any]], token: str, http: HttpClient, say: Callable[[str], None]) -> bool:
+    count: Counter = Counter()
+    refused: dict[str, str] = {}
     ex = _send(server, "transaction", list(entries.values()), token, http)
-    if ex.status == 200:
-        statuses, refused = _statuses(ex, len(entries)), {}
-        if statuses is None:
-            say(f"FAIL {use_case}: the server answered 200, but not with one answer for each record. Look there before you go on.")
-            return False
-        count = Counter(s[:3] for s in statuses)
-    elif ex.status in (400, 409, 412, 422):
-        # All or nothing: the server stored none. So send them one by one in a batch, to name the ones that it refuses.
-        # A record can need another one to be there first, so try again as long as more are taken.
+    if ex.status in (400, 409, 412, 422):
+        # All or nothing: the server stored none
         say(f"{use_case}: the server refused the records together ({_reason(ex)}). Now one by one.")
-        count, refused, left = Counter(), {}, dict(entries)
-        while left:
-            ex = _send(server, "batch", list(left.values()), token, http)
-            answers = (ex.json() or {}).get("entry", []) if ex.status == 200 else []
-            if len(answers) != len(left):
-                say(f"FAIL {use_case}: {_reason(ex)}. {len(entries) - len(left)} of {len(entries)} records were written.")
-                return False
-            refused = {}
-            for address, a in zip(list(left), answers):
-                status = str(a.get("response", {}).get("status", ""))
-                if status[:1] == "2":
-                    count[status[:3]] += 1
-                else:
-                    refused[address] = _outcome(a.get("response", {}).get("outcome")) or f"status {status}"
-            if len(refused) == len(left):
-                break
-            left = {address: left[address] for address in refused}
+        refused, stopped = _one_by_one(server, entries, token, http, count)
+        if stopped:
+            _say_refused(refused, entries, say)
+            say(f"FAIL {use_case}: {stopped}. At least {sum(count.values())} of {len(entries)} records were written.")
+            return False
+    elif ex.status == 200:
+        statuses = [_status(a) for a in _answers(ex)]
+        if len(statuses) != len(entries) or any(s[:1] != "2" for s in statuses):
+            say(f"FAIL {use_case}: the server answered 200, but not with one answer for each record. It is not known what was written.")
+            return False
+        count.update(s[:3] for s in statuses)
     else:
-        say(f"FAIL {use_case}: {_reason(ex)}. " + ("It is not known what was written." if ex.status in (-1,) or ex.status >= 500 else "Nothing was written."))
+        nothing = 400 <= ex.status < 500 or ex.status in (301, 302, 307, 308)
+        say(f"FAIL {use_case}: {_reason(ex)}. {'Nothing was written.' if nothing else 'It is not known what was written.'}")
         return False
 
     # What counts is what the server gives back, not what it said
-    missing = [a for a in entries if a not in refused and not _is_there(server, a, token, http)]
-    for address, why in refused.items():
-        say(f"  REFUSED {address}: {why}")
+    missing, changed = [], {}
+    for address, entry in entries.items():
+        if address not in refused:
+            fields = _changed(server, address, entry["resource"], token, http)
+            if fields is None:
+                missing.append(address)
+            elif fields:
+                changed[address] = fields
+    _say_refused(refused, entries, say)
     for address in missing:
         say(f"  MISSING {address}: the server took it, but does not give it back")
+    for address, fields in changed.items():
+        say(f"  CHANGED {address}: the server gives back something else than was published in: {', '.join(fields)}")
     ok = not refused and not missing
-    say(f"{'PASS' if ok else 'FAIL'} {use_case}: {len(entries) - len(refused) - len(missing)} of {len(entries)} records are on the server. "
+    say(f"{'PASS' if ok else 'FAIL'} {use_case}: {len(entries) - len(refused) - len(missing)} of {len(entries)} records are on the server"
+        f"{f', {len(changed)} of them changed by it' if changed else ''}. "
         f"{count['201']} were new, {count['200']} were there before.")
     return ok
+
+
+def _one_by_one(server: str, entries: dict[str, dict[str, Any]], token: str, http: HttpClient, count: Counter) -> tuple[dict[str, str], str]:
+    """(refused record -> why, why it had to stop). A record can need others to be there first, so go on as long as more are taken.
+
+    Records that point to each other in a circle can only go in together: those go as one transaction.
+    """
+    left, refused = dict(entries), {}
+    while left:
+        before = len(left)
+        ex = _send(server, "batch", list(left.values()), token, http)
+        answers = _answers(ex) if ex.status == 200 else []
+        if len(answers) != len(left):
+            return refused, _reason(ex)
+        refused = {}
+        for address, answer in zip(list(left), answers):
+            if _status(answer)[:1] == "2":
+                count[_status(answer)[:3]] += 1
+                del left[address]
+            else:
+                refused[address] = _outcome((answer.get("response") or {}).get("outcome")) or f"status {_status(answer)}"
+        if len(left) < before:
+            continue
+        for circle in _circles(left):
+            ex = _send(server, "transaction", [left[a] for a in circle], token, http)
+            answers = _answers(ex) if ex.status == 200 else []
+            if len(answers) == len(circle):
+                for address, answer in zip(circle, answers):
+                    count[_status(answer)[:3]] += 1
+                    del left[address], refused[address]
+            elif ex.status in (400, 409, 412, 422):
+                for address in circle:
+                    refused[address] = _reason(ex)
+            else:
+                return refused, _reason(ex)
+        if len(left) == before:
+            break
+    return refused, ""
+
+
+def _points_to(entry: dict[str, Any]) -> set[str]:
+    return set(re.findall(r'"reference": "([A-Za-z]+/[A-Za-z0-9.-]+)', json.dumps(entry["resource"])))
+
+
+def _circles(entries: dict[str, dict[str, Any]]) -> list[list[str]]:
+    direct = {a: _points_to(e) & entries.keys() - {a} for a, e in entries.items()}
+    reach = {}
+    for a in direct:
+        seen, todo = set(), [a]
+        while todo:
+            new = direct[todo.pop()] - seen
+            seen |= new
+            todo += new
+        reach[a] = seen
+    circles = {tuple(b for b in direct if b == a or (b in reach[a] and a in reach[b])) for a in direct}
+    return [list(c) for c in sorted(circles) if len(c) > 1]
+
+
+def _say_refused(refused: dict[str, str], entries: dict[str, dict[str, Any]], say: Callable[[str], None]) -> None:
+    """First the records that are the cause, then those that only wait for them."""
+    left = {a: entries[a] for a in refused}
+    together = {a: set(c) for c in _circles(left) for a in c}
+    waits = {a: sorted(_points_to(left[a]) & left.keys() - {a} - together.get(a, set())) for a in left}
+    for address in sorted(refused, key=lambda a: bool(waits[a])):
+        also = f" (it points to {', '.join(waits[address])}, also refused)" if waits[address] else ""
+        say(f"  REFUSED {address}: {refused[address]}{also}")
 
 
 def _send(server: str, kind: str, entries: list[dict[str, Any]], token: str, http: HttpClient) -> Exchange:
@@ -145,22 +216,41 @@ def _send(server: str, kind: str, entries: list[dict[str, Any]], token: str, htt
     return http.request("POST", server, headers=FHIR, body=body, bearer=token or None)
 
 
-def _is_there(server: str, address: str, token: str, http: HttpClient) -> bool:
+def _answers(ex: Exchange) -> list[dict[str, Any]]:
+    bundle = ex.json()
+    entries = bundle.get("entry") if isinstance(bundle, dict) else None
+    return [e if isinstance(e, dict) else {} for e in entries] if isinstance(entries, list) else []
+
+
+def _status(answer: dict[str, Any]) -> str:
+    return str((answer.get("response") or {}).get("status") or "")
+
+
+def _changed(server: str, address: str, published: dict[str, Any], token: str, http: HttpClient) -> list[str] | None:
+    """The published fields that come back with another content; None if the record does not come back.
+
+    A server may add to a record. `meta` and `text` are its own to fill in.
+    """
     ex = http.request("GET", f"{server}/{address}", headers={"Accept": "application/fhir+json"}, bearer=token or None)
     got = ex.json()
-    return ex.status == 200 and isinstance(got, dict) and f"{got.get('resourceType')}/{got.get('id')}" == address
+    if ex.status != 200 or not isinstance(got, dict) or f"{got.get('resourceType')}/{got.get('id')}" != address:
+        return None
+    return [f for f in published if f not in ("meta", "text") and not _holds(got.get(f), published[f])]
 
 
-def _statuses(ex: Exchange, wanted: int) -> list[str] | None:
-    entries = (ex.json() or {}).get("entry", [])
-    statuses = [str(e.get("response", {}).get("status", "")) for e in entries]
-    return statuses if len(statuses) == wanted and all(s[:1] == "2" for s in statuses) else None
+def _holds(got: Any, published: Any) -> bool:
+    if isinstance(published, dict):
+        return isinstance(got, dict) and all(_holds(got.get(k), v) for k, v in published.items())
+    if isinstance(published, list):
+        return isinstance(got, list) and len(got) == len(published) and all(map(_holds, got, published))
+    return got == published
 
 
 def _outcome(outcome: Any) -> str:
-    issues = outcome.get("issue", []) if isinstance(outcome, dict) else []
-    texts = [i.get("diagnostics") or (i.get("details") or {}).get("text") or i.get("code", "") for i in issues if i.get("severity") in ("error", "fatal")]
-    return "; ".join(t for t in texts if t)[:300]
+    issues = outcome.get("issue") if isinstance(outcome, dict) else None
+    texts = [i.get("diagnostics") or (i.get("details") or {}).get("text") or i.get("code") for i in issues or []
+             if isinstance(i, dict) and i.get("severity") in ("error", "fatal")]
+    return "; ".join(str(t) for t in texts if t)[:300]
 
 
 def _reason(ex: Exchange) -> str:
