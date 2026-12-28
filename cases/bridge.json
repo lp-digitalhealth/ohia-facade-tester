@@ -5,8 +5,8 @@
   "uc08"
  ],
  "title": "A 360X bridge: a kidney practice refers a patient to a dentist, and gets the answers back (UC08)",
- "summary": "Plays the practice that sends 360X and the dental system that answers. Sends the published referral in its five forms, then the dentist's answers from the published records, a request to cancel, and messages that must be refused. It needs only the bridge (BRIDGE_URL and BRIDGE_TOKEN), not the test server. This case WRITES: it leaves five invented referrals on the bridge at each run, so use it only on a bridge for tests.",
- "learn": "A medical practice sends a referral as IHE 360X: an HL7 v2 message and a clinical document, in a ZIP package with an index. A dental system reads FHIR. A bridge turns the one into the other, in both directions. The case compares what the bridge made with the published messages. It never uses the bridge's own words as the standard. All messages are published under one referral number, and a bridge refuses a new request under a number that is already in treatment. So each run gives each referral a new number, and corrects the package's index to match. Nothing else in a message is changed, except where a step says so. The message numbers, the times and the wording of notes are not compared.",
+ "summary": "Plays the practice that sends 360X and the dental system that answers. Sends the published referral in its five forms, then the dentist's answers from the published records, a request to cancel, and messages that must be refused. It needs only the bridge (BRIDGE_URL and BRIDGE_TOKEN), not the test server. This case WRITES: it leaves five invented referrals at each run, on the bridge or on the FHIR server behind it, so use it only with a bridge and a server for tests.",
+ "learn": "A medical practice sends a referral as IHE 360X: an HL7 v2 message and a clinical document, in a ZIP package with an index. A dental system reads FHIR. A bridge turns the one into the other, in both directions. The case compares what the bridge made with the published messages. It never uses the bridge's own words as the standard. All messages are published under one referral number, and a bridge refuses a new request under a number that is already in treatment. So each run gives each referral a new number, and gives the package a new index to match. Nothing else in a message is changed, except where a step says so. So the message number (MSH-10) is the published one at each run. The message numbers, the times and the wording of notes are not compared.",
  "steps": [
   {
    "id": "K01",
@@ -23,7 +23,7 @@
   {
    "id": "K03",
    "title": "The coded referral arrives complete",
-   "expect": "Message 01 returns 200. The FHIR that the bridge holds has the patient, the referral, both practices, the doctor and both insurances of the order; every problem, medication and allergy in the clinician's words; no code that the note does not have; and the note itself, unchanged.",
+   "expect": "Message 01 returns 200. The FHIR that the bridge holds has the patient, the referral, both practices, the doctor and both insurances of the order; every problem, medication and allergy in the clinician's words; for each of them the codes of the note and no others; and the note itself, unchanged. Nothing is there twice, or that nobody wrote.",
    "why": "This is standard 360X: an HL7 v2 order with a C-CDA Referral Note whose entries are coded. What is compared comes from the message, not from the bridge."
   },
   {
@@ -65,25 +65,25 @@
   {
    "id": "K10",
    "title": "The dentist accepts, and the practice is told",
-   "expect": "The published Task (accepted) gives a 360X package. Its event, order status, patient, referral number and receiver are those of message 04, and its index fits its files.",
+   "expect": "The published Task (accepted) gives a 360X package. Its event, order status, patient, referral number, sender and receiver, with the address, are those of message 04, and its index fits its files.",
    "why": "The answer goes to the practice that sent the referral, in the form that its system reads."
   },
   {
    "id": "K11",
    "title": "A visit is booked, and the practice is told",
-   "expect": "The date and time of message 05 give an appointment message with the same event, date, time, patient, referral number and receiver.",
+   "expect": "The date and time of message 05, said in local time as a dental system does, give an appointment message with the same event, date, time, patient, referral number and receiver.",
    "why": "The published records have no Appointment, so the date and time come from the message itself."
   },
   {
    "id": "K12",
    "title": "The dentist's findings reach the doctor",
-   "expect": "The published records of the first visit give an interim result like message 06, with a Consultation Note that has each finding and diagnosis in the dentist's words.",
+   "expect": "The published records of the first visit give an interim result like message 06, with a Consultation Note about the same patient, that has each finding with its value, and each diagnosis, in the dentist's words.",
    "why": "The doctor plans the transplant with these findings. Dental findings are text: the words count."
   },
   {
    "id": "K13",
    "title": "The outcome reaches the doctor",
-   "expect": "The published records of the treatment and the report give an outcome like message 07, with a Consultation Note that has each of them in the dentist's words.",
+   "expect": "The published records of the treatment and the report give an outcome like message 07, with a Consultation Note that has each of them, and the report, in the dentist's words. \"Active oral infection: no\" must not turn into yes.",
    "why": "Now the loop is closed: the practice that asked knows what was done."
   },
   {

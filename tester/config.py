@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+import re
 from typing import Mapping
 from urllib.parse import urlsplit
 
@@ -65,7 +66,7 @@ def _check_bridge(url: str, token: str, allow_http: bool) -> None:
         raise ConfigError("BRIDGE_TOKEN is required: the ODE_ADAPTER_INBOUND_TOKEN in the bridge's settings. Set it as an environment variable, never on the command line.")
     try:
         parts = urlsplit(url)
-        good = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0 and "@" not in parts.netloc
+        good = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0 and not re.search(r"[@?#\s]", url)
     except ValueError:
         good = False
     if not good:

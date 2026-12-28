@@ -9,6 +9,7 @@ import base64
 import hashlib
 import html
 import io
+import json
 import re
 import uuid
 import zipfile
@@ -62,12 +63,23 @@ def _size_and_hash(entry: str, data: bytes) -> str:
     return entry
 
 
+def _new_ids(index: str, why: str) -> str:
+    """New ids for the package, its files and the parts of its index, made from the old ones and `why`.
+
+    IHE: an id stands for one content for ever. A package with other content must not have the ids of the published one.
+    """
+    for old in set(re.findall(r'\bid="urn:uuid:([^"]+)"', index)):
+        index = index.replace(old, str(uuid.uuid5(uuid.NAMESPACE_OID, why + old)))
+    return re.sub(r'value="2\.25\.(\d+)"', lambda m: f'value="2.25.{uuid.uuid5(uuid.NAMESPACE_OID, why + m[1]).int}"', index)
+
+
 @dataclass
 class Package:
     message: str                    # the HL7 v2 message
     documents: dict[str, bytes]     # name -> content, without the message
     recipient: str                  # for whom the index says it is
     referral: str                   # the referral number in the index
+    patients: list[str]             # the numbers that the index gives for the patient
 
 
 def read(package: bytes) -> Package:
@@ -89,7 +101,8 @@ def read(package: bytes) -> Package:
             documents[name] = data
     if message is None:
         raise PackageError("it holds no HL7 v2 message")
-    return Package(message, documents, _slot(index, "intendedRecipient"), _slot(index, REFERRAL_IDS))
+    named = re.findall(r'value="([^"]*)"[^>]*>\s*<(?:\w+:)?Name>\s*<(?:\w+:)?LocalizedString[^>]*value="XDS\w+\.patientId"', index)
+    return Package(message, documents, _slot(index, "intendedRecipient"), _slot(index, REFERRAL_IDS), [html.unescape(n) for n in named])
 
 
 def with_number(package: bytes, old: str, new: str) -> bytes:
@@ -102,18 +115,28 @@ def with_number(package: bytes, old: str, new: str) -> bytes:
     files = files_of(package)
     at = _index_name(files)
     changed = {n: d if n.upper().endswith(".TXT") or n == at else d.replace(old.encode(), new.encode()) for n, d in files.items()}
-    index = files[at].decode("utf-8").replace(old, new)
+    index = _new_ids(files[at].decode("utf-8").replace(old, new), new)
     for entry in _entries(index):
         index = index.replace(entry, _size_and_hash(entry, changed[at[:-len(INDEX)] + _slot(entry, "URI")]))
     changed[at] = index.encode("utf-8")
     return zip_of(changed)
 
 
-def with_message(package: bytes, change) -> bytes:
-    """The package with `change` made to its HL7 v2 message, and its index corrected to match."""
+def with_words(package: bytes, words: dict[str, str]) -> bytes:
+    """The package with these words changed in its HL7 v2 message and in its index, which is corrected to match."""
+    def change(text: str) -> str:
+        for old, new in words.items():
+            text = text.replace(old, new)
+        return text
+    files = {n: change(d.decode("utf-8")).encode("utf-8") if n.upper() == "INDEX.HTM" else d for n, d in files_of(package).items()}
+    return with_message(zip_of(files), change, lambda index: _new_ids(change(index), json.dumps(words)))
+
+
+def with_message(package: bytes, change, change_index=lambda index: index) -> bytes:
+    """The package with `change` made to its HL7 v2 message, and the size and hash in its index corrected to match."""
     files = files_of(package)
     at = _index_name(files)
-    index = files[at].decode("utf-8")
+    index = change_index(files[at].decode("utf-8"))
     for entry in _entries(index):
         name = at[:-len(INDEX)] + _slot(entry, "URI")
         if files[name].startswith(b"MSH|"):
@@ -142,15 +165,14 @@ def with_letter(package: bytes, message: bytes, letter: bytes) -> bytes:
         files[folder + new] = letter
         changed = _size_and_hash(entry.replace(f">{name}<", f">{new}<"), letter)
         changed = re.sub(r'mimeType="[^"]*"', 'mimeType="text/plain"', changed, count=1)
-        # Not a C-CDA any more: IHE's format code for "the MIME type says it all". And another document has another id.
+        # Not a C-CDA any more: IHE's format code for "the MIME type says it all"
         changed = changed.replace("urn:hl7-org:sdwg:ccda-nonXMLBody:2.1", "urn:ihe:iti:xds:2017:mimeTypeSufficient")
         changed = changed.replace('value="C-CDA R2.1"', 'value="mimeType Sufficient"')
-        changed = re.sub(r'value="2\.25\.\d+"', f'value="2.25.{uuid.uuid5(uuid.NAMESPACE_OID, hashlib.sha256(letter).hexdigest()).int}"', changed, count=1)
         index = index.replace(entry, changed)
         for other in files:
             if other.upper() == "INDEX.HTM":
                 files[other] = files[other].replace(name.encode(), new.encode())
-    files[at] = index.encode("utf-8")
+    files[at] = _new_ids(index, hashlib.sha256(message + letter).hexdigest()).encode("utf-8")
     return zip_of(files)
 
 
@@ -174,20 +196,48 @@ def field(message: str, segment: str, number: int, part: int | None = None) -> s
 
 # ---- clinical documents --------------------------------------------------------------------------
 
-def text_of(document: bytes) -> str:
-    """The words a person reads in a C-CDA, without the markup."""
-    words = re.sub(r"<[^>]+>", " ", document.decode("utf-8"))
-    return re.sub(r"\s+", " ", html.unescape(words))
+def _plain(xml: str) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", xml))).strip()
 
 
-def items_of(document: bytes, title: str) -> list[str]:
-    """The items listed in the section with this title, in the clinician's words."""
+def lines_of(document: bytes) -> list[str]:
+    """What a person reads in a C-CDA: each item, paragraph and table row by itself, without the markup."""
+    shown = " ".join(re.findall(r"<text>.*?</text>", document.decode("utf-8"), re.S))
+    return [_plain(line) for line in re.findall(r"<(item|paragraph|tr)\b[^>]*>(.*?)</\1>", shown, re.S) for line in line[1:]]
+
+
+def items_of(document: bytes, title: str) -> dict[str, set[str]]:
+    """The items listed in the section with this title, in the clinician's words, and the codes that stand with each."""
     for section in re.findall(r"<section\b.*?</section>", document.decode("utf-8"), re.S):
-        if f"<title>{title}</title>" in section:
-            shown = re.search(r"<text\b.*?</text>", section, re.S)
-            return [re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", i))).strip()
-                    for i in re.findall(r"<(?:item|paragraph)\b[^>]*>(.*?)</(?:item|paragraph)>", shown[0] if shown else "", re.S)]
-    return []
+        if f"<title>{title}</title>" not in section:
+            continue
+        shown = re.search(r"<text\b.*?</text>", section, re.S)
+        found: dict[str, set[str]] = {}
+        for number, words in re.findall(r'<(?:item|paragraph) ID="([^"]*)"[^>]*>(.*?)</(?:item|paragraph)>', shown[0] if shown else "", re.S):
+            # The code whose original text is this item; and the codes that translate it
+            coded = [c for c in re.findall(r"<(value|code)\b([^>]*[^/])>((?:(?!</\1>).)*?)</\1>", section, re.S)
+                     if f'<originalText><reference value="#{number}"/>' in c[2]]
+            found[_plain(words)] = {c for _, own, inside in coded for c in re.findall(r'\bcode="([^"]+)"', own + inside)}
+        return found
+    return {}
+
+
+def codes_in(document: bytes) -> set[tuple[str, str]]:
+    """The code systems and codes in the entries of a C-CDA, without HL7's own and LOINC, which say what an entry is."""
+    entries = " ".join(re.findall(r"<entry\b.*?</entry>", document.decode("utf-8"), re.S))
+    tags = re.findall(r"<(?:code|value|translation)\b[^>]*>", entries)
+    pairs = {(m[1], c[1]) for t in tags if (m := re.search(r'\bcodeSystem="([^"]*)"', t)) and (c := re.search(r'\bcode="([^"]*)"', t))}
+    return {(system, code) for system, code in pairs if not system.startswith("2.16.840.1.113883.5.") and system != "2.16.840.1.113883.6.1"}
+
+
+def patient_of(document: bytes) -> tuple[set[str], str, str]:
+    """The patient that a C-CDA is about: numbers, name, date of birth."""
+    who = re.search(r"<recordTarget\b.*?</recordTarget>", document.decode("utf-8"), re.S)
+    text = who[0] if who else ""
+    role = text.split("<providerOrganization")[0]
+    name = re.search(r"<name\b.*?</name>", role, re.S)
+    born = re.search(r'<birthTime\b[^>]*value="([^"]*)"', role)
+    return set(re.findall(r'<id\b[^>]*extension="([^"]*)"', role)), _plain(name[0]) if name else "", born[1] if born else ""
 
 
 def letter_in(document: bytes) -> bytes | None:

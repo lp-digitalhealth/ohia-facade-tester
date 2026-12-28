@@ -53,10 +53,13 @@ class Between(HttpClient):
 
 
 def held(change):
-    """Breaks what the bridge stored: `change` gets the list of resources."""
+    """Breaks what the bridge stored: `change` gets the list of resources. The bridge's answer shows the same."""
     def said(path, answer):
         if path.endswith("/inbox") and answer.get("resources"):
             answer["resources"] = change(answer["resources"])
+        if path == "/360x/inbound" and answer.get("bundle"):
+            entries = change([{**e["resource"], "_at": e["fullUrl"]} for e in answer["bundle"]["entry"]])
+            answer["bundle"]["entry"] = [{"fullUrl": r.pop("_at"), "resource": r} for r in entries]
         return answer
     return said
 
@@ -106,12 +109,36 @@ def in_note(old, new):
     return packed(change)
 
 
-def in_file(end, old, new):
-    return packed(lambda data: xdm.zip_of({n: d.replace(old, new) if n.endswith(end) else d for n, d in xdm.files_of(data).items()}))
+def in_index(old, new):
+    return packed(lambda data: xdm.zip_of({n: d.replace(old, new) if n.endswith(xdm.INDEX) else d for n, d in xdm.files_of(data).items()}))
+
+
+def more(kind, **fields):
+    """One more resource, made from the first of this kind."""
+    return held(lambda resources: [*resources, *({**r, **fields} for r in [r for r in resources if r["resourceType"] == kind][:1])])
+
+
+def codes(kind, element, change):
+    return held(lambda resources: [{**r, element: change(r[element])} if r["resourceType"] == kind else r for r in resources])
+
+
+def practices_swapped(resources):
+    request = next(r for r in resources if r["resourceType"] == "ServiceRequest")
+    return [{**r, "requester": request["performer"][0], "performer": [request["requester"]]} if r is request else r for r in resources]
 
 
 def answer_without(field):
     return lambda path, answer: {k: v for k, v in answer.items() if k != field}
+
+
+def codes_exchanged(resources):
+    same = [r for r in resources if r["resourceType"] == "Condition"]
+    coded = [r["code"].get("coding", []) for r in same]
+    return [{**r, "code": {**r["code"], "coding": coded[same.index(r) - 1]}} if r in same else r for r in resources]
+
+
+def damaged_note(data):
+    return xdm.zip_of({n: d.replace(b"abscess", b"absces") if n.endswith("DOC00002.XML") else d for n, d in xdm.files_of(data).items()})
 
 
 @unittest.skipUnless(THERE or os.environ.get("CI"), "the bridge is not installed: see the README, 'Tests'")
@@ -175,50 +202,102 @@ class BridgeCase(unittest.TestCase):
                 answer["resources"] = answer["resources"] * (1 if second[path] < 3 else 2)
             return answer
 
-        coded = [(k, p) for k, p in (("Condition", "K03"), ("MedicationRequest", "K04"), ("AllergyIntolerance", "K03"), ("Patient", "K07"), ("Practitioner", "K05"),
-                                      ("Organization", "K06"), ("Coverage", "K03"), ("DocumentReference", "K05"), ("Task", "K03"), ("ServiceRequest", "K06"))]
-        broken = [("sends its answers on", "K01", None, lambda p, a: {**a, "selected": {**a["selected"], "transport": "http"}} if p == "/plugins" else a),
-                  ("writes no package", "K01", None, lambda p, a: {**a, "selected": {**a["selected"], "codec": "json-envelope"}} if p == "/plugins" else a),
-                  ("takes any token", "K02", takes_any_token, None),
-                  *((f"loses a {kind}", step, None, without(kind)) for kind, step in coded),
-                  ("loses the last medication", "K03", None, without("MedicationRequest", 9)),
-                  ("shortens a medication", "K04", None, replaced("Aspirin (low dose, daily, over the counter)", "Aspirin")),
-                  ("changes the reason", "K07", None, replaced("treat any oral infection", "treat oral infections")),
-                  ("changes the date", "K05", None, replaced('"end": "2027-02-16"', '"end": "2027-02-17"')),
-                  ("changes the date of birth", "K06", None, edit("Patient", birthDate="1968-12-09")),
-                  ("changes the chart number", "K03", None, replaced("KHC-0061142", "KHC-0061143")),
-                  ("changes the attached note", "K07", None, edit("DocumentReference", content=[{"attachment": {"data": "QQ=="}}])),
-                  ("changes the attached PDF", "K06", None, edit("DocumentReference", content=[{"attachment": {"data": "QQ=="}}])),
-                  ("adds a code", "K04", None, held(lambda rs: [{**r, "code": {**r["code"], "coding": [{"code": "N18.6"}]}} if r["resourceType"] == "Condition" else r for r in rs])),
-                  ("says nothing about what is lost", "K08", None, answer_without("loss_notes")),
-                  ("does not name a problem without a code", "K08", None, lambda p, a: json.loads(json.dumps(a).replace("Cinacalcet)", ")").replace("Cinacalcet;", ""))),
-                  ("does not say that a PDF was not read", "K08", None, lambda p, a: json.loads(json.dumps(a).replace("did not read its text", ""))),
-                  ("stores a second referral", "K09", None, twice),
-                  ("does not say that it had the referral", "K09", None, answer_without("action")),
-                  ("sends no package", "K10", None, answer_without("packaged")),
-                  ("answers with another order status", "K10", None, in_message(r"\|IP\r", "|CM\r")),
-                  ("answers about another patient", "K10", None, in_message("Brooks", "Brook")),
-                  ("answers under another number", "K10", None, in_message("REF-", "REX-")),
-                  ("answers another practice", "K11", None, in_message(r"2\.999\.360\.8\.1\^ISO", "2.999.360.8.9^ISO")),
-                  ("addresses the package to nobody", "K10", None, in_file(xdm.INDEX, b"The Kidney and Hypertension Center^", b"^")),
-                  ("damages its own package", "K12", None, in_file("DOC00002.XML", b"abscess", b"absces")),
-                  ("moves the visit", "K11", None, in_message("20270204150000", "20270204160000")),
-                  ("books with the wrong event", "K11", None, in_message(r"SIU\^S12", "SIU^S13")),
-                  ("loses a finding", "K12", None, in_note(b"horizontal bone loss", b"")),
-                  ("sends the interim result as the outcome", "K12", None, in_message(r"\|A\r", "|CM\r")),
-                  ("loses the conclusion", "K13", None, in_note(b"No active oral infection.", b"")),
-                  ("sends the outcome as an interim result", "K13", None, in_message(r"\|CM\r", "|A\r")),
-                  ("cancels for another patient", "K14", forgets_the_first, None),
-                  ("loses the request to cancel", "K15", None, held(lambda rs: [r for r in rs if not case._is_cancellation(r)])),
-                  ("loses the reason of the cancellation", "K15", None, replaced("Patient chose another dentist", "")),
-                  ("cancels at once", "K15", None, held(lambda rs: [{**r, "status": "revoked"} if r["resourceType"] == "ServiceRequest" else r for r in rs])),
-                  ("takes a damaged package", "K16", repairs, None)]
-        self.assertEqual({f"K{n:02d}" for n in range(1, 17)}, {step for _, step, _, _ in broken})
-        for what, step, asked, said in broken:
+        def ignores_the_zone(path, body, bearer):
+            return re.sub(rb"(T\d\d:\d\d:\d\d)[+-]\d\d:\d\d", rb"\1+00:00", body) if path == "/ode/appointment-event" else body, bearer
+
+        def selects(**other):
+            return lambda path, answer: {**answer, "selected": {**answer["selected"], **other}} if path == "/plugins" else answer
+
+        def says_not(words):
+            return lambda path, answer: json.loads(json.dumps(answer, ensure_ascii=False).replace(words, ""))
+
+        invented = {"coding": [{"system": "http://snomed.info/sct", "code": "91936005"}]}
+        note = {"content": [{"attachment": {"data": "QQ=="}}]}
+        report = next(r for r in case.dentists_records(6) if r["resourceType"] == "DiagnosticReport")["presentedForm"][0]["data"].encode()
+        extra = b'<entry><observation><value code="K05.6" codeSystem="2.16.840.1.113883.6.90"/></observation></entry></section>'
+        #         a bridge that ...                     fails in  with these words                 what it gets, what it says
+        broken = [("sends its answers on", "K01", "sends its answers on", None, selects(transport="http")),
+                  ("writes no package", "K01", "does not write real 360X", None, selects(codec="json-envelope")),
+                  ("takes any token", "K02", "expected HTTP 401", takes_any_token, None),
+                  # ---- the referral
+                  ("loses the patient", "K07", "one Patient", None, without("Patient")),
+                  ("loses the task", "K03", "one Task", None, without("Task")),
+                  ("loses the request", "K06", "one ServiceRequest", None, without("ServiceRequest")),
+                  ("loses the doctor", "K05", "The doctor who refers", None, without("Practitioner")),
+                  ("loses a practice", "K06", "The practice that sends", None, without("Organization")),
+                  ("loses an insurance", "K03", "insurances", None, without("Coverage")),
+                  ("loses a plan", "K04", "insurances", None, edit("Coverage", **{"class": []})),
+                  ("changes a payer", "K03", "insurances", None, replaced('"Humana Dental"', '"Humana"')),
+                  ("loses a problem", "K03", "Problems: 'End-stage", None, without("Condition")),
+                  ("loses the last medication", "K03", "Medications: 'Epoetin", None, without("MedicationRequest", 9)),
+                  ("loses the allergies", "K04", "Allergies: 'No known", None, without("AllergyIntolerance")),
+                  ("loses the note", "K05", "not attached", None, without("DocumentReference")),
+                  ("shortens a medication", "K04", "Medications: 'Aspirin (low", None, replaced("Aspirin (low dose, daily, over the counter)", "Aspirin")),
+                  ("changes the reason", "K07", "reason for the referral", None, replaced("treat any oral infection", "treat oral infections")),
+                  ("changes the date", "K05", "be seen by", None, replaced('"end": "2027-02-16"', '"end": "2027-02-17"')),
+                  ("changes the date of birth", "K06", "date of birth", None, edit("Patient", birthDate="1968-12-09")),
+                  ("changes the chart number", "K03", "chart number", None, replaced("KHC-0061142", "KHC-0061143")),
+                  ("changes the address", "K03", "address", None, replaced("2714 Hackberry Street", "2714 Hackberry")),
+                  ("changes the phone number", "K07", "phone number", None, edit("Patient", telecom=[{"value": "513-555-0100"}])),
+                  ("changes the doctor's name", "K03", "The doctor who refers", None, replaced('"Voss"', '"Vos"')),
+                  ("changes the attached note", "K07", "not attached", None, edit("DocumentReference", **note)),
+                  ("changes the attached PDF", "K06", "not attached", None, edit("DocumentReference", **note)),
+                  ("attaches the note twice", "K05", "more than once", None, more("DocumentReference", id="x")),
+                  ("exchanges the practices", "K03", "The practice that sends", None, held(practices_swapped)),
+                  ("gives a problem to another patient", "K04", "not about the patient", None, edit("Condition", subject={"reference": "Patient/other"})),
+                  ("gives the note to another patient", "K05", "not about the patient", None, edit("DocumentReference", subject={"reference": "Patient/other"})),
+                  ("loses all codes", "K03", "in the note ['433146000', 'N18.6']", None, codes("Condition", "code", lambda c: {"text": c["text"]})),
+                  ("exchanges the codes", "K03", "has the codes", None, held(codes_exchanged)),
+                  ("adds a code to a problem", "K04", "has the codes ['N18.6']", None, codes("Condition", "code", lambda c: {**c, "coding": [{"code": "N18.6"}]})),
+                  ("adds a code to the allergy", "K04", "has the codes ['91936005']", None, codes("AllergyIntolerance", "code", lambda c: {**c, **invented})),
+                  ("gives the allergy another code", "K03", "has the codes ['91936005']", None, codes("AllergyIntolerance", "code", lambda c: {**c, **invented})),
+                  ("adds a code to the reason", "K07", "ServiceRequest: the code K05.6", None, edit("ServiceRequest", reasonCode=[{"coding": [{"code": "K05.6"}]}])),
+                  ("invents a medication", "K03", "'Warfarin 5 mg' is not in the note", None, more("MedicationRequest", medicationCodeableConcept={"text": "Warfarin 5 mg"})),
+                  ("stores a problem twice", "K04", "there 2 times", None, more("Condition")),
+                  ("says that a problem is refuted", "K03", "refuted", None, edit("Condition", verificationStatus={"coding": [{"code": "refuted"}]})),
+                  ("says that a medicine is stopped", "K04", "stopped", None, edit("MedicationRequest", status="stopped")),
+                  ("says nothing about what is lost", "K08", "has no notes", None, answer_without("loss_notes")),
+                  ("does not name a medicine without a code", "K08", "'Cinacalcet'", None, says_not("Cinacalcet")),
+                  ("does not say that a PDF was not read", "K08", "nobody read the PDF", None, says_not("did not read its text")),
+                  ("stores a second referral", "K09", "The second time", None, twice),
+                  ("does not say that it had the referral", "K09", "already_received", None, answer_without("action")),
+                  # ---- the answers
+                  ("sends no package", "K10", "holds no 360X package", None, answer_without("packaged")),
+                  ("answers with another order status", "K10", "The order status", None, in_message(r"\|IP\r", "|CM\r")),
+                  ("answers about another patient", "K10", "The patient name", None, in_message("Brooks", "Brook")),
+                  ("answers under another number", "K10", "The referral number", None, in_message("REF-", "REX-")),
+                  ("answers another practice", "K11", "The receiver", None, in_message(r"2\.999\.360\.8\.1\^ISO", "2.999.360.8.9^ISO")),
+                  ("answers as another practice", "K11", "The sender", None, in_message(r"Northside Health Center", "Another")),
+                  ("addresses the package to nobody", "K10", "is addressed to", None, in_index(b"The Kidney and Hypertension Center^", b"^")),
+                  ("uses another mailbox", "K13", "is addressed to", None, in_index(b"referrals@direct.khc", b"referrals@direct.other")),
+                  ("gives the index another patient", "K10", "index of the package is not about", None, in_index(b"KHC-0061142", b"KHC-0061143")),
+                  ("damages its own package", "K12", "can not be used", None, packed(damaged_note)),
+                  ("moves the visit", "K11", "date and time of the visit", None, in_message("20270204150000", "20270204160000")),
+                  ("ignores the time zone", "K11", "date and time of the visit", ignores_the_zone, None),
+                  ("books with the wrong event", "K11", "The event", None, in_message(r"SIU\^S12", "SIU^S13")),
+                  ("writes the note about another patient", "K12", "not about the patient", None, in_note(b"<given>Angela", b"<given>Anna")),
+                  ("shortens a finding", "K12", "Periodontal examination: Probing", None, in_note(b"horizontal bone loss", b"")),
+                  ("exchanges two findings", "K12", "Dentition: 28 teeth", None, in_note(b"Dentition = 28 teeth present", b"Dentition = Probing depths")),
+                  ("loses a diagnosis", "K12", "'Retained roots, tooth #3'", None, in_note(b"Retained roots", b"Roots")),
+                  ("adds a code to the answer", "K12", "The code K05.6", None, in_note(b"</section>", extra)),
+                  ("sends the interim result as the outcome", "K12", "The order status", None, in_message(r"\|A\r", "|CM\r")),
+                  ("turns no into yes", "K13", "Active oral infection: no", None, in_note(b"infection = no", b"infection = yes")),
+                  ("says that it has not healed", "K13", "#19: Healed", None, in_note(b"= Healed", b"= not Healed")),
+                  ("loses the conclusion", "K13", "The conclusion", None, in_note(b"No active oral infection.", b"")),
+                  ("loses the attached report", "K13", "is not attached", None, in_note(report[:40], b"")),
+                  ("sends the outcome as an interim result", "K13", "The order status", None, in_message(r"\|CM\r", "|A\r")),
+                  # ---- cancellation, and what must be refused
+                  ("cancels for another patient", "K14", "expected HTTP 422", forgets_the_first, None),
+                  ("loses the request to cancel", "K15", "found 0", None, held(lambda rs: [r for r in rs if not case._is_cancellation(r)])),
+                  ("loses the reason of the cancellation", "K15", "in the practice's words", None, replaced("Patient chose another dentist", "")),
+                  ("cancels at once", "K15", "cancelled at once", None, held(lambda rs: [{**r, "status": "revoked"} if r["resourceType"] == "ServiceRequest" else r for r in rs])),
+                  ("takes a damaged package", "K16", "changed on the way", repairs, None)]
+        self.assertEqual({f"K{n:02d}" for n in range(1, 17)}, {step for _, step, *_ in broken})
+        for what, step, words, asked, said in broken:
             second.clear()
             with self.subTest(what):
                 steps, between, _ = self.run_with(asked, said)
-                self.assertFalse(steps[step]["passed"], f"A bridge that {what} passes step {step}")
+                self.assertIn(words, " ".join(steps[step]["problems"]), f"A bridge that {what}: step {step}")
                 self.assertFalse(any("failed to run" in p for s in steps.values() for p in s["problems"]), "a check crashed")
                 if step == "K01":
                     self.assertEqual([("GET", "/plugins")], between.sent, "nothing may be sent to a bridge that is not ready")
@@ -252,6 +331,22 @@ class Packages(unittest.TestCase):
             self.assertEqual(was.documents, {n: d.replace(b"REF-ABCD1234", case.NUMBER.encode()) for n, d in now.documents.items()})
             self.assertEqual("REF-ABCD1234", now.referral.split("^")[0])
             self.assertNotIn(case.NUMBER.encode(), xdm.files_of(made)["IHE_XDM/SUBSET01/METADATA.XML"])
+
+    def test_a_package_with_other_content_has_other_ids(self):
+        def ids(data):
+            index = xdm.files_of(data)["IHE_XDM/SUBSET01/METADATA.XML"].decode()
+            defined = re.findall(r'\bid="(urn:uuid:[^"]+)"', index)
+            for used in re.findall(r'(?:classifiedObject|registryObject|sourceObject|targetObject)="(urn:uuid:[^"]+)"', index):
+                self.assertIn(used, defined)
+            return {*defined, *re.findall(r'value="(2\.25\.\d+)"', index)}
+        order, letter = "03a-request-text-in-ccda", "03c-request-plain-letter"
+        cancel = case.package("08f-cancel-request", "REF-ABCD1234")
+        made = [(case._messages() / order / "package.zip").read_bytes(), case.package(order, "REF-ABCD1234"), case.package(order, "REF-ABCD1235"),
+                case.package(letter, "REF-ABCD1234"), cancel, xdm.with_words(cancel, {"KHC-0061142": "TEST-0000001"})]
+        found = [ids(m) for m in made]
+        self.assertEqual(sum(map(len, found)), len(set().union(*found)))
+        self.assertEqual(ids(case.package(order, "REF-ABCD1234")), found[1], "the same package again is the same package")
+        self.assertNotIn(b"KHC-0061142", b"".join(xdm.files_of(made[-1]).values()))
 
     def test_the_letter_is_packed_as_published(self):
         now = xdm.read(case.package("03c-request-plain-letter", "REF-ABCD1234"))
@@ -292,7 +387,8 @@ class Settings(unittest.TestCase):
 
     def test_what_is_refused(self):
         for env in ({"BRIDGE_TOKEN": "t"}, {"BRIDGE_URL": "http://localhost:8000"}, {"BRIDGE_URL": "http://bridge.example.org", "BRIDGE_TOKEN": "t"},
-                    {"BRIDGE_URL": "localhost:8000", "BRIDGE_TOKEN": "t"}, {"BRIDGE_URL": "https://a:b@bridge.example.org", "BRIDGE_TOKEN": "t"}):
+                    {"BRIDGE_URL": "localhost:8000", "BRIDGE_TOKEN": "t"}, {"BRIDGE_URL": "https://a:b@bridge.example.org", "BRIDGE_TOKEN": "t"},
+                    {"BRIDGE_URL": "http://localhost:8000?code=x", "BRIDGE_TOKEN": "t"}):
             with self.assertRaises(ConfigError):
                 from_env(env, server=False, bridge=True)
 

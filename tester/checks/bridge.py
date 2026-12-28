@@ -14,7 +14,7 @@ import binascii
 import json
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -106,7 +106,7 @@ def _ok(ex: Exchange, problems: list[str]) -> bool:
 
 def _held(ctx: Context, number: str) -> list[dict[str, Any]] | None:
     """The FHIR that the bridge holds for this referral, read back from where it wrote it. None: it does not say."""
-    ex = _call(ctx, "GET", f"/episodes/{number}/inbox")
+    ex = ctx.state["bridge_inbox"] = _call(ctx, "GET", f"/episodes/{number}/inbox")
     resources = _object(ex).get("resources")
     return resources if ex.status == 200 and isinstance(resources, list) else None
 
@@ -114,9 +114,18 @@ def _held(ctx: Context, number: str) -> list[dict[str, Any]] | None:
 def _nothing_held(ctx: Context, number: str, problems: list[str]) -> None:
     held = _held(ctx, number)
     if held is None:
-        problems.append("The bridge does not say what it holds for the refused referral, so this can not be checked.")
+        status = ctx.state["bridge_inbox"].status
+        problems.append("BRIDGE_TOKEN is not the token of this bridge (HTTP 401)." if status == 401 else
+                        f"The bridge does not say what it holds for the refused referral (HTTP {status}), so this can not be checked.")
     elif held:
         problems.append(f"The bridge refused the message, but holds {len(held)} records of it.")
+
+
+def _unchanged(ctx: Context, number: str, before: list[dict[str, Any]] | None, problems: list[str], what: str) -> None:
+    if not before:
+        problems.append(NOTHING_THERE)
+    elif _held(ctx, number) != before:
+        problems.append(f"{what} changed what the bridge holds.")
 
 
 def _ready(ctx: Context, problems: list[str]) -> bool:
@@ -197,7 +206,36 @@ def _attached(resources: list[dict[str, Any]]) -> list[bytes]:
     return found
 
 
-def compare_with_order(message: str, resources: list[dict[str, Any]], number: str) -> list[str]:
+Address = dict[str, dict[str, Any]]
+
+
+def addresses(resources: list[dict[str, Any]], answer: dict[str, Any]) -> Address:
+    """How the resources call each other. On a FHIR server: type and id. In a file: the name that the bridge's answer gives."""
+    named = [(e.get("fullUrl"), e.get("resource")) for e in (answer.get("bundle") or {}).get("entry", [])]
+    found = {}
+    for r in resources:
+        name = f"{r.get('resourceType')}/{r['id']}" if r.get("id") else next((n for n, there in named if n and there == r and n not in found), None)
+        if name:
+            found[name] = r
+    return found
+
+
+def _named(where: Address, reference: Any) -> dict[str, Any]:
+    return where.get((reference or {}).get("reference", ""), {}) if isinstance(reference, dict) else {}
+
+
+def _practice(where: Address, reference: Any) -> dict[str, Any]:
+    """The organization behind a requester, performer or owner."""
+    found = _named(where, reference)
+    return _named(where, found.get("organization")) if found.get("resourceType") == "PractitionerRole" else found
+
+
+def _is(organization: dict[str, Any], message: str, number_of_field: int) -> bool:
+    title, oid = xdm.field(message, "MSH", number_of_field, 1), xdm.field(message, "MSH", number_of_field, 2)
+    return organization.get("name") == title and any(value in (oid, f"urn:oid:{oid}") for _, value in _identifiers(organization))
+
+
+def compare_with_order(message: str, resources: list[dict[str, Any]], number: str, where: Address) -> list[str]:
     """What the published order says and the stored FHIR does not."""
     problems: list[str] = []
     patients, requests, tasks = _of(resources, "Patient"), _of(resources, "ServiceRequest"), _of(resources, "Task")
@@ -215,6 +253,12 @@ def compare_with_order(message: str, resources: list[dict[str, Any]], number: st
         problems.append("The patient's date of birth is not the one in the order.")
     if patient.get("gender") != {"F": "female", "M": "male"}.get(xdm.field(message, "PID", 8)):
         problems.append("The patient's sex is not the one in the order.")
+    home = [xdm.field(message, "PID", 11, part) for part in (1, 3, 4, 5)]
+    if home not in [[" ".join(a.get("line", [])), a.get("city"), a.get("state"), a.get("postalCode")] for a in patient.get("address", [])]:
+        problems.append("The patient's address is not the one in the order.")
+    phone = "".join(xdm.field(message, "PID", 13, part) for part in (6, 7))
+    if not any(re.sub(r"\D", "", str(c.get("value"))).endswith(phone) for c in patient.get("telecom", [])):
+        problems.append("The patient's phone number is not the one in the order.")
     chart = (f"urn:oid:{xdm.field(message, 'PID', 3, 4).split('&')[1]}", xdm.field(message, "PID", 3, 1))
     if chart not in _identifiers(patient):
         problems.append(f"The patient does not have the practice's chart number {chart[1]}.")
@@ -224,45 +268,74 @@ def compare_with_order(message: str, resources: list[dict[str, Any]], number: st
     if work.get("status") != "requested" or request.get("status") != "active":
         problems.append(f"A new referral is an active ServiceRequest and a requested Task, not {request.get('status')} and {work.get('status')}.")
     reason = xdm.field(message, "OBR", 31, 2)
-    said = [(request.get("code") or {}).get("text"), *(c.get("text") for c in request.get("reasonCode", []))]
-    if reason not in said:
+    said = [request.get("code") or {}, *request.get("reasonCode", [])]
+    if reason not in [c.get("text") for c in said]:
         problems.append("The reason for the referral is not in the ServiceRequest in the doctor's own words.")
+    sent = set(re.split(r"[\^&~|\r\n]", message))
+    for code in (c.get("code") for concept in said for c in concept.get("coding", [])):
+        if code not in sent:
+            problems.append(f"ServiceRequest: the code {code} is not in the order. The bridge must not add codes.")
     if (request.get("occurrencePeriod") or {}).get("end") != _date(xdm.field(message, "TQ1", 8)):
         problems.append(f"The ServiceRequest does not say that the patient should be seen by {_date(xdm.field(message, 'TQ1', 8))}.")
-    organizations = _of(resources, "Organization")
-    for number_of_field, who in ((4, "sends"), (6, "receives")):
-        title, oid = xdm.field(message, "MSH", number_of_field, 1), xdm.field(message, "MSH", number_of_field, 2)
-        if not any(o.get("name") == title and any(oid in value for _, value in _identifiers(o)) for o in organizations):
-            problems.append(f"The practice that {who} the referral, {title}, is not there with its OID.")
-    doctor = xdm.field(message, "ORC", 12, 1)
-    if not any(doctor in (value for _, value in _identifiers(p)) for p in _of(resources, "Practitioner")):
-        problems.append("The doctor who refers is not there with the NPI of the order.")
-    plans = [(row[4], row[36]) for row in xdm.rows(message, "IN1")]
-    held = [((next((o.get("name") for o in organizations if o.get("name") == payer), None)), member) for payer, member in plans
-            if any(c.get("subscriberId") == member for c in _of(resources, "Coverage"))]
-    if held != plans or len(_of(resources, "Coverage")) != len(plans):
-        problems.append(f"The {len(plans)} insurances of the order are not all there, with their payer and member number.")
+    # Who is who: the resources must point to each other as the order says
+    for r in resources:
+        for element in ("subject", "patient", "for", "beneficiary"):
+            if element in r and _named(where, r[element]) is not patient:
+                problems.append(f"A {r['resourceType']} is not about the patient of the order ({element}).")
+    performer = (request.get("performer") or [None])[0]
+    owner = [work["owner"]] if "owner" in work else []      # a Task can have none until the dentist accepts
+    for number_of_field, who, there in ((4, "sends", [request.get("requester"), work.get("requester")]), (6, "receives", [performer, *owner])):
+        if not all(_is(_practice(where, x), message, number_of_field) for x in there):
+            problems.append(f"The practice that {who} the referral is not {xdm.field(message, 'MSH', number_of_field, 1)}, with its OID.")
+    doctor = _named(where, _named(where, request.get("requester")).get("practitioner"))
+    called = (doctor.get("name") or [{}])[0]
+    if (xdm.field(message, "ORC", 12, 1) not in (value for _, value in _identifiers(doctor))
+            or called.get("family") != xdm.field(message, "ORC", 12, 2) or xdm.field(message, "ORC", 12, 3) not in (called.get("given") or [])):
+        problems.append("The doctor who refers is not the one of the order, with name and NPI.")
+    plans = sorted((row[4], row[2].split("^")[1], row[36]) for row in xdm.rows(message, "IN1"))
+    held = sorted((str(_named(where, (c.get("payor") or [None])[0]).get("name")),
+                    next((str(k.get("name")) for k in c.get("class", []) if any(t.get("code") == "plan" for t in (k.get("type") or {}).get("coding", []))), ""),
+                    str(c.get("subscriberId"))) for c in _of(resources, "Coverage"))
+    if held != plans:
+        problems.append(f"The {len(plans)} insurances of the order are not all there, each with its payer, plan and member number.")
     return problems
 
 
+NO_KNOWN = "409137002"      # SNOMED CT: No known drug allergy. It is how FHIR says the C-CDA's "Allergy to drug", negated
+
+
 def compare_with_note(note: bytes, resources: list[dict[str, Any]]) -> list[str]:
-    """What the clinician wrote and the stored FHIR does not say in the same words; and codes that the clinician did not send."""
+    """What the clinician wrote and the stored FHIR does not say in the same words; and what nobody wrote."""
     problems: list[str] = []
-    attached = _attached(resources)
-    if note not in attached and xdm.letter_in(note) not in attached:
+    attached = [a for a in _attached(resources) if a in (note, xdm.letter_in(note))]
+    if not attached:
         problems.append("The clinician's note is not attached as it was sent.")
-    written = note.decode("utf-8")
+    if len(attached) != len(set(attached)):
+        problems.append("The clinician's note is attached more than once.")
     listed = {"Problems": ("Condition", "code"), "Medications": ("MedicationRequest", "medicationCodeableConcept"), "Allergies": ("AllergyIntolerance", "code")}
     for title, (kind, element) in listed.items():
-        concepts = [r.get(element) or {} for r in _of(resources, kind)]
-        words = [c.get("text") for c in concepts]
-        for item in xdm.items_of(note, title):
-            if item not in words and item.rstrip(".") not in words:
-                problems.append(f"{title}: '{item}' is not there in the clinician's words.")
-        if kind != "AllergyIntolerance":
-            for code in (c.get("code") for concept in concepts for c in concept.get("coding", [])):
-                if f'code="{code}"' not in written:
-                    problems.append(f"{kind}: the code {code} is not in the note. The bridge must not add codes.")
+        items = {words.rstrip("."): codes for words, codes in xdm.items_of(note, title).items()}
+        if kind == "AllergyIntolerance" and b'negationInd="true"' in note:
+            items = {words: codes | {NO_KNOWN} for words, codes in items.items()}
+        found: dict[str, int] = {}
+        for r in _of(resources, kind):
+            concept = r.get(element) or {}
+            words = str(concept.get("text")).rstrip(".")
+            found[words] = found.get(words, 0) + 1
+            if words not in items:
+                problems.append(f"{title}: '{words}' is not in the note. Nobody wrote that.")
+                continue
+            codes = {c.get("code") for c in concept.get("coding", [])}
+            if codes != items[words]:
+                problems.append(f"{title}: '{words}' has the codes {sorted(map(str, codes))}, and in the note {sorted(items[words])}.")
+            told = [r.get("status")] if kind == "MedicationRequest" else [c.get("code") for s in ("clinicalStatus", "verificationStatus") for c in (r.get(s) or {}).get("coding", [])]
+            if not set(told) <= {"active", "confirmed"}:
+                problems.append(f"{title}: '{words}' is {', '.join(map(str, told))}. The note does not say that.")
+        for words in items:
+            if words not in found:
+                problems.append(f"{title}: '{words}' is not there in the clinician's words.")
+            elif found[words] > 1:
+                problems.append(f"{title}: '{words}' is there {found[words]} times.")
     return problems
 
 
@@ -281,7 +354,7 @@ def _arrives(form: str):
         held = _held(ctx, number)
         if not held:
             return Outcome(ex, [NOTHING_THERE])
-        problems += compare_with_order(_published(folder), held, number)
+        problems += compare_with_order(_published(folder), held, number, addresses(held, _object(ex)))
         (note,) = xdm.read(data).documents.values()
         problems += compare_with_note(note, held)
         return Outcome(ex, problems, f"Referral number of this run: {number}")
@@ -305,7 +378,7 @@ def not_carried(ctx: Context) -> Outcome:
             problems.append(f"{form}: the answer has no notes (loss_notes) on what could not be carried over.")
         elif form == "text":
             (note,) = xdm.read(data).documents.values()
-            for item in xdm.items_of(note, "Problems") + xdm.items_of(note, "Medications"):
+            for item in (*xdm.items_of(note, "Problems"), *xdm.items_of(note, "Medications")):
                 if item not in notes:
                     problems.append(f"{form}: the answer does not say that '{item}' came without a code.")
         elif form != "coded" and "Not standard 360X" not in notes:
@@ -326,8 +399,7 @@ def sent_twice(ctx: Context) -> Outcome:
     if _ok(ex, problems):
         if _object(ex).get("action") != "already_received":
             problems.append("The answer does not say that this referral was received before (action: already_received).")
-        if not before or _held(ctx, number) != before:
-            problems.append("The second time changed what the bridge holds.")
+        _unchanged(ctx, number, before, problems, "The second time")
     return Outcome(ex, problems)
 
 
@@ -343,7 +415,7 @@ def compare_answer(answer: dict[str, Any], folder: str, number: str) -> tuple[li
     except xdm.PackageError as e:
         return [f"The package for the doctor can not be used: {e}."], None
     want, problems = _published(folder), []
-    compared = [("event", "MSH", 9, None), ("receiver", "MSH", 6, None), ("patient number", "PID", 3, None), ("patient name", "PID", 5, None),
+    compared = [("event", "MSH", 9, None), ("sender", "MSH", 4, None), ("receiver", "MSH", 6, None), ("patient number", "PID", 3, None), ("patient name", "PID", 5, None),
                 ("date of birth", "PID", 7, None), ("sex", "PID", 8, None), ("order", "ORC", 1, None), ("order status", "ORC", 5, None)]
     for what, segment, at, part in compared:
         if xdm.field(got.message, segment, at, part) != xdm.field(want, segment, at, part):
@@ -351,17 +423,66 @@ def compare_answer(answer: dict[str, Any], folder: str, number: str) -> tuple[li
     segment, at = ("SCH", 26) if xdm.rows(want, "SCH") else ("ORC", 2)
     if xdm.field(got.message, segment, at) != xdm.field(want, segment, at).replace(NUMBER, number):
         problems.append("The referral number, or who gave it, is not the one of the referral.")
-    receiver, oid = xdm.field(want, "MSH", 6, 1), xdm.field(want, "MSH", 6, 2)
-    if receiver not in got.recipient or oid not in got.recipient:
-        problems.append(f"The package is not addressed to {receiver}.")
+    to = xdm.read((_messages() / folder / "package.zip").read_bytes()).recipient
+    if got.recipient != to:
+        problems.append(f"The package is addressed to '{got.recipient}', and the published one to '{to}'.")
+    chart = xdm.field(want, "PID", 3, 1)
+    if not got.patients or any(p.split("^")[0] != chart for p in got.patients):
+        problems.append("The index of the package is not about the patient of the referral.")
     if not got.referral.startswith(number + "^"):
         problems.append("The index of the package does not have the referral number.")
     return problems, got
 
 
-def _words(r: dict[str, Any]) -> list[str]:
-    found = [(r.get(e) or {}).get("text") for e in ("code", "valueCodeableConcept")] + [r.get("valueString"), r.get("conclusion")]
-    return [re.sub(r"\s+", " ", w).strip() for w in found if w]
+def _text(concept: Any) -> str:
+    return re.sub(r"\s+", " ", (concept or {}).get("text") or "").strip()
+
+
+def _says(line: str, name: str, value: str) -> bool:
+    """The line has the value right after the name: only signs may stand between, no word such as "not"."""
+    return any(re.fullmatch(r"\W*", line[start.end():at.start()]) for start in re.finditer(re.escape(name), line)
+               for at in re.finditer(re.escape(value) + r"(?!\w)", line) if at.start() >= start.end())
+
+
+def compare_note_with_records(note: bytes, message: str, records: list[dict[str, Any]]) -> list[str]:
+    """What the dentist recorded and the doctor can not read; whom the note is about; and codes that the dentist did not give."""
+    problems: list[str] = []
+    numbers, name, born = xdm.patient_of(note)
+    given, family = xdm.field(message, "PID", 5, 2), xdm.field(message, "PID", 5, 1)
+    if xdm.field(message, "PID", 3, 1) not in numbers or name != f"{given} {family}" or born != xdm.field(message, "PID", 7):
+        problems.append("The Consultation Note is not about the patient of the referral.")
+    lines = xdm.lines_of(note)
+    for r in records:
+        what = _text(r.get("code"))
+        mine = [line for line in lines if what in line]
+        if not mine:
+            problems.append(f"The doctor can not read this in the note: '{what}'")
+        elif isinstance(r.get("valueBoolean"), bool):
+            right, wrong = (("yes", "true"), ("no", "false")) if r["valueBoolean"] else (("no", "false"), ("yes", "true"))
+            if not any(_says(line, what, w) for line in mine for w in right) or any(_says(line, what, w) for line in mine for w in wrong):
+                problems.append(f"The note does not say '{what}: {right[0]}'.")
+        else:
+            value = re.sub(r"\s+", " ", r.get("valueString") or _text(r.get("valueCodeableConcept"))).strip()
+            if value and not any(_says(line, what, value) for line in mine):
+                problems.append(f"The note does not say '{what}: {value}'.")
+        if r.get("conclusion") and not any(re.sub(r"\s+", " ", r["conclusion"]).strip() in line for line in mine):
+            problems.append(f"The conclusion of '{what}' is not in the note in the dentist's words.")
+        for form in r.get("presentedForm", []):
+            if form.get("data") and re.sub(r"\s", "", form["data"]) not in re.sub(r"\s", "", note.decode("utf-8")):
+                problems.append(f"The report '{what}' is not attached as the dentist wrote it.")
+    recorded = {c.get("code") for r in records for c in _codings(r)}
+    for _, code in sorted(xdm.codes_in(note)):
+        if code not in recorded:
+            problems.append(f"The code {code} in the note is not one of the dentist's. The bridge must not add codes.")
+    return problems
+
+
+def _codings(what: Any) -> list[dict[str, Any]]:
+    if isinstance(what, list):
+        return [c for x in what for c in _codings(x)]
+    if not isinstance(what, dict):
+        return []
+    return [c for c in what.get("coding", []) if isinstance(c, dict)] + [c for x in what.values() for c in _codings(x)]
 
 
 def _answer(ctx: Context, folder: str, event: str, path: str, make, results: list[dict[str, Any]] | None = None) -> Outcome:
@@ -379,12 +500,11 @@ def _answer(ctx: Context, folder: str, event: str, path: str, make, results: lis
     if got and xdm.rows(_published(folder), "SCH") and xdm.field(got.message, "TQ1", 7) != xdm.field(_published(folder), "TQ1", 7):
         problems.append("The date and time of the visit are not the ones of the published message.")
     if got and results is not None:
-        shown = " ".join(xdm.text_of(d) for d in got.documents.values() if b"<ClinicalDocument" in d)
-        if not shown:
-            problems.append("The result has no Consultation Note.")
-        for word in (w for r in results for w in _words(r)) if shown else ():
-            if word not in shown:
-                problems.append(f"The doctor can not read this in the note: '{word}'")
+        notes = [d for d in got.documents.values() if b"<ClinicalDocument" in d]
+        if len(notes) != 1:
+            problems.append(f"Expected one Consultation Note with the result, found {len(notes)}.")
+        for note in notes:
+            problems += compare_note_with_records(note, _published(folder), results)
     return Outcome(ex, problems)
 
 
@@ -397,7 +517,8 @@ def accepted(ctx: Context) -> Outcome:
 @check("K11")
 def booked(ctx: Context) -> Outcome:
     # The records have no Appointment: the date and time come from the published message
-    start = datetime.strptime(xdm.field(_published("05-appointment-booked"), "TQ1", 7), "%Y%m%d%H%M%S%z").isoformat()
+    # A dental system says it in local time, so the same moment is given five hours behind UTC
+    start = datetime.strptime(xdm.field(_published("05-appointment-booked"), "TQ1", 7), "%Y%m%d%H%M%S%z").astimezone(timezone(timedelta(hours=-5))).isoformat()
     who = _records(2)[f"PractitionerRole/{DENTIST}"].get("practitioner", {}).get("display")
     return _answer(ctx, "05-appointment-booked", "appointment-booked", "/ode/appointment-event",
                    lambda n: {"referral_id": n, "event": "booked", "appointment_start": start, "provider": who})
@@ -433,17 +554,14 @@ def another_patient(ctx: Context) -> Outcome:
     if number is None:
         return Outcome(None, problems)
 
-    def about_another(message: str) -> str:
-        for at, value in ((3, "TEST-0000001"), (5, "Test^Another")):
-            was = xdm.field(message, "PID", at, 1) if at == 3 else "^".join(xdm.field(message, "PID", at).split("^")[:2])
-            message = message.replace(was, value)
-        return message
+    # Message and index name the same patient, so only a look at the referral shows that it is the wrong one
+    message = _published("08f-cancel-request")
+    another = {xdm.field(message, "PID", 3, 1): "TEST-0000001", f"{xdm.field(message, 'PID', 5, 1)}^{xdm.field(message, 'PID', 5, 2)}": "Test^Another"}
     before = _held(ctx, number)
-    ex = _send(ctx, xdm.with_message(package("08f-cancel-request", number), about_another))
+    ex = _send(ctx, xdm.with_words(package("08f-cancel-request", number), another))
     if ex.status != 422:
         problems.append(f"A message about another patient, under the number of this referral: expected HTTP 422, got {ex.status}.")
-    if not before or _held(ctx, number) != before:
-        problems.append("The message about another patient changed what the bridge holds.")
+    _unchanged(ctx, number, before, problems, "The message about another patient")
     return Outcome(ex, problems)
 
 
