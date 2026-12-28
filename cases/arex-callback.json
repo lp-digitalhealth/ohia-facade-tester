@@ -1,5 +1,6 @@
 {
   "id": "arex-callback",
+  "needs": ["uc04a"],
   "title": "ARex callback: a client sends a referral and the server calls back for the images (UC04a)",
   "summary": "Plays the client. Sends the UC04a referral with image links that point at a small ARex server this harness controls, then checks what the test server answered, what its receipt says, and what the harness's own server actually saw. This case WRITES: it stores the sample referral on the server and leaves receipts there, so use it only on a test server.",
   "learn": "Sending a referral is only half of the exchange. The referral carries a pointer to the images, not the images. After it answers, the receiving server has to call BACK to the sender's server, prove who it is with a signed request, and download each image. That second leg is called ARex retrieval. It can fail for reasons that have nothing to do with the first leg: the sender's server may not know the receiver, may be slow, may serve the wrong bytes. A good test therefore checks three views at once: the answer the sender got, the receipt the receiver recorded, and what the sender's own server saw. When all three agree, the callback really worked.",

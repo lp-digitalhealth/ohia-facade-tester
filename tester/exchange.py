@@ -5,15 +5,18 @@ Redirects are never followed: a redirect from a server under test is itself a fi
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
 MAX_READ = 5_000_000
+THIS_COMPUTER = ("localhost", "127.0.0.1", "::1")
 EXCERPT = 2000
 
 
@@ -52,6 +55,8 @@ class HttpClient:
     def __init__(self, timeout: float = 30.0) -> None:
         self._timeout = timeout
         self._opener = urllib.request.build_opener(_NoRedirect)
+        # A proxy must not get what is meant for this computer: its "localhost" is another one
+        self._direct = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
 
     def request(self, method: str, url: str, *, headers: dict[str, str] | None = None,
                 body: bytes | str | None = None, bearer: str | None = None) -> Exchange:
@@ -60,14 +65,15 @@ class HttpClient:
             hdrs["Authorization"] = "Bearer " + bearer
         data = body.encode("utf-8") if isinstance(body, str) else body
         req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+        opener = self._direct if urllib.parse.urlsplit(url).hostname in THIS_COMPUTER else self._opener
         started = time.monotonic()
         shown = body if isinstance(body, str) else ("" if body is None else f"<{len(body)} bytes>")
         try:
-            with self._opener.open(req, timeout=self._timeout) as resp:
+            with opener.open(req, timeout=self._timeout) as resp:
                 return self._done(method, url, hdrs, shown, resp.status, resp.headers, resp.read(MAX_READ), started)
         except urllib.error.HTTPError as e:
             return self._done(method, url, hdrs, shown, e.code, e.headers, e.read(MAX_READ), started)
-        except (urllib.error.URLError, OSError, TimeoutError) as e:
+        except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as e:
             reason = getattr(e, "reason", e)
             return Exchange(method, url, hdrs, shown, -1, elapsed_ms=int((time.monotonic() - started) * 1000),
                             error=f"{type(reason).__name__}: {reason}")

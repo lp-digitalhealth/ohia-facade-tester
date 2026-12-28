@@ -30,3 +30,6 @@ keys/
 results.local.json
 __pycache__/
 *.pyc
+
+# The use cases of ohia-test-data, from `python -m tester load`
+test-data/

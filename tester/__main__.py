@@ -1,4 +1,4 @@
-"""Command line: python -m tester list | run [--case ID ...] [--out FILE]"""
+"""Command line: python -m tester list | load [USE CASE ...] | run [--case ID ...] [--out FILE] | load-into-server USE CASE ... --server URL"""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ import sys
 from pathlib import Path
 
 from .config import ConfigError, from_env
-from .runner import available_cases, run_cases
+from .own_server import Refused, load_into
+from .runner import available_cases, load_case, run_cases
+from . import testdata
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -18,6 +20,14 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="run cases against BASE_URL using API_TOKEN (both from the environment)")
     run.add_argument("--case", action="append", help="case id; repeat for several (default: all)")
     run.add_argument("--out", help="write the JSON report here")
+    get = sub.add_parser("load", help="load the use cases from ohia-test-data, or load them again. The cases need them")
+    get.add_argument("use_case", nargs="*", help="for example uc03 uc08 (default: all)")
+    get.add_argument("--version", default=testdata.CHECKED_VERSION, help="a commit of ohia-test-data, or main for the newest (default: the version that the cases are checked with)")
+    get.add_argument("--show", action="store_true", help="only show what is loaded")
+    own = sub.add_parser("load-into-server", help="write use cases to YOUR OWN FHIR TEST server. Asks first. A token is read from FHIR_TOKEN")
+    own.add_argument("use_case", nargs="+", help="for example uc03 uc08; all for every one that is loaded")
+    own.add_argument("--server", required=True, help="the server's base address, for example http://localhost:8080/fhir")
+    own.add_argument("--up-to", type=int, metavar="N", help="only the interactions up to this one (default: all)")
     rcv = sub.add_parser("receiver", help="run the ARex receiver the arex-callback case calls back to, on a public host")
     rcv.add_argument("--listen", default="0.0.0.0:8080", help="host:port to listen on (default 0.0.0.0:8080)")
     rcv.add_argument("--public-url", required=True, help="the https address the test server will use to reach this receiver")
@@ -30,6 +40,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "receiver":
         return _run_receiver(args)
 
+    if args.command in ("load", "load-into-server"):
+        try:
+            return _load(args) if args.command == "load" else _load_into_server(args)
+        except (testdata.DataError, Refused) as e:
+            print(str(e), file=sys.stderr)
+            return 2
+
     try:
         cfg = from_env()
     except ConfigError as e:
@@ -41,11 +58,50 @@ def main(argv: list[str] | None = None) -> int:
         print("Unknown case(s): " + ", ".join(unknown), file=sys.stderr)
         return 2
 
+    held = testdata.loaded()
+    # With a receiver on another machine, that one holds the use case
+    needed = {u: c for c in ids if not (c == "arex-callback" and cfg.receiver_url) for u in load_case(c).get("needs", [])}
+    missing = sorted(set(needed) - set(held))
+    if missing:
+        for u in missing:
+            print(f"The case {needed[u]} needs the use case {u}, which is not loaded.", file=sys.stderr)
+        print(f"Nothing was run. Load it first: python -m tester load {' '.join(missing)}", file=sys.stderr)
+        return 2
+    for u in sorted(needed):
+        if held[u] != testdata.CHECKED_VERSION:
+            print(f"Note: {u} is version {held[u][:7]} of the test data. The cases are checked with {testdata.CHECKED_VERSION[:7]}.")
+
     report = run_cases(ids, cfg)
+    report["test_data"] = {u: held[u] for u in sorted(needed)}
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     _print(report)
     return 0 if report["summary"]["failed"] == 0 else 1
+
+
+def _load(args) -> int:
+    if not args.show:
+        done = testdata.load(args.use_case, args.version)
+        print(f"Loaded {', '.join(done)}: version {next(iter(done.values()))[:7]} of ohia-test-data.")
+    held = testdata.loaded()
+    if args.show or len(held) > len(done):
+        print("This tester holds:" if held else "No use case is loaded.")
+        for use_case, version in held.items():
+            print(f"  {use_case}  {version[:7]}{'' if version == testdata.CHECKED_VERSION else '  (the cases are checked with another version)'}")
+    return 0
+
+
+def _load_into_server(args) -> int:
+    import os
+
+    use_cases = list(testdata.loaded()) if args.use_case == ["all"] else args.use_case
+    if not use_cases:
+        raise testdata.DataError("No use case is loaded. Load them first: python -m tester load")
+    if args.use_case == ["all"] and args.up_to is not None:
+        raise Refused("--up-to needs the use cases by name: they do not have the same interactions.")
+    if args.use_case == ["all"]:        # the ones that have FHIR records
+        use_cases = [u for u in use_cases if u == "g10" or testdata.interactions(u)]
+    return 0 if load_into(args.server, use_cases, args.up_to, token=(os.environ.get("FHIR_TOKEN") or "").strip()) else 1
 
 
 def _run_receiver(args) -> int:
@@ -63,7 +119,7 @@ def _run_receiver(args) -> int:
     try:
         receiver = ArexReceiver(server_base=base, listen=(host or "0.0.0.0", int(port)), public_url=args.public_url,
                                 control_token=token or None).start()
-    except (ReceiverError, ValueError, OSError) as e:
+    except (ReceiverError, testdata.DataError, ValueError, OSError) as e:
         print("Receiver error: " + str(e), file=sys.stderr)
         return 2
     print(f"ARex receiver listening on {args.listen}, advertised as {receiver.public_url}. Press Ctrl+C to stop.")

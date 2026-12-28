@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
 
-DATA_DIR = Path(__file__).resolve().parent / "data" / "uc04a"
+from .testdata import interaction_folder
+
 SAMPLE_HOST = "https://meridian-teledental.example.org"
 ARex = "http://fhir.onyxhealth.io/us/arex/StructureDefinition/"
 TOKEN_SECONDS = 300
@@ -44,16 +45,17 @@ def _digest_of(attachment: dict[str, Any]) -> str | None:
     return None
 
 
-def build_payload(public_url: str, data_dir: Path = DATA_DIR) -> tuple[dict[str, Any], dict[str, bytes]]:
+def build_payload(public_url: str, data_dir: Path | None = None) -> tuple[dict[str, Any], dict[str, bytes]]:
     """The UC04a interaction 1 Bundle with its image links pointed at `public_url`, and the image bytes by entry id.
 
     The sample's digests are real SHA-256 values over the sample images, and this checks that they still are. The
     manifest's expiry is moved to two weeks ahead so the server does not report an expired manifest.
     """
+    data_dir = data_dir or interaction_folder("uc04a", 1)
     text = (data_dir / "interaction-01-bundle.json").read_text(encoding="utf-8").replace(SAMPLE_HOST, public_url.rstrip("/"))
     bundle = json.loads(text)
     photos: dict[str, bytes] = {}
-    files = sorted(p for p in data_dir.glob("*.jpg"))
+    files = sorted(p for p in data_dir.glob("arex-payloads/*.jpg"))
     entries = [e["resource"] for e in bundle["entry"] if e["resource"].get("resourceType") == "DocumentReference"
                and any(str(p).endswith("arex-content-entry") for p in e["resource"].get("meta", {}).get("profile", []))]
     entries.sort(key=lambda r: r["id"])
@@ -87,7 +89,7 @@ class ArexReceiver:
     """See the module docstring. `server_base` is the test server's public base (where /arex/jwks.json is)."""
 
     def __init__(self, *, server_base: str, listen: tuple[str, int] = ("127.0.0.1", 0), public_url: str | None = None,
-                 client_id: str = "ohia-test-server", control_token: str | None = None, data_dir: Path = DATA_DIR) -> None:
+                 client_id: str = "ohia-test-server", control_token: str | None = None, data_dir: Path | None = None) -> None:
         self.server_base = server_base.rstrip("/")
         self.client_id = client_id
         self.control_token = control_token

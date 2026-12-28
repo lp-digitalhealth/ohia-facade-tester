@@ -13,11 +13,11 @@ import copy
 import json
 import re
 import uuid
-from pathlib import Path
 from typing import Any
 
 from ..exchange import Exchange
 from ..runner import Context, Outcome, check
+from ..testdata import interaction_bundle
 from .baseline import _status
 
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -27,13 +27,12 @@ SENDER = "Organization/org-nemg"
 RECIPIENT = "Organization/org-cornell-scott"
 REFERRAL_ID = "REF-2026-UC03-001"
 CHILD = "Timothy"
-DATA = Path(__file__).resolve().parent.parent / "data" / "uc03" / "interaction-01-bundle.json"
 FHIR = {"Content-Type": "application/fhir+json", "Accept": "application/fhir+json"}
 
 
 def referral_bundle() -> dict[str, Any]:
     """The published UC03 interaction-1 Bundle, as a real medical sender would post it."""
-    return json.loads(DATA.read_text(encoding="utf-8"))
+    return interaction_bundle("uc03", 1)
 
 
 def unroutable(bundle: dict[str, Any], suffix: str) -> dict[str, Any]:
