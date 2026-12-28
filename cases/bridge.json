@@ -23,7 +23,7 @@
   {
    "id": "K03",
    "title": "The coded referral arrives complete",
-   "expect": "Message 01 returns 200. The FHIR that the bridge holds has the patient, the referral, both practices, the doctor and both insurances of the order; every problem, medication and allergy in the clinician's words; for each of them the codes of the note and no others; and the note itself, unchanged. Nothing is there twice, or that nobody wrote.",
+   "expect": "Message 01 returns 200. The FHIR that the bridge holds has the patient, the referral, both practices, the doctor and both insurances of the order; every problem, medication and allergy in the clinician's words; for each of them the codes of the note and no others; and the note itself, unchanged. No problem, medicine, allergy or file is there twice, or that nobody sent. From the referral, links lead to all the rest.",
    "why": "This is standard 360X: an HL7 v2 order with a C-CDA Referral Note whose entries are coded. What is compared comes from the message, not from the bridge."
   },
   {
@@ -95,7 +95,7 @@
   {
    "id": "K15",
    "title": "A request to cancel is read",
-   "expect": "Message 08f returns 200. The bridge holds one Task with the code abort, status requested, and the practice's reason. The referral itself is not cancelled.",
+   "expect": "Message 08f returns 200. The bridge holds one Task with the code abort, status requested, that points to the referral and has its patient, the doctor who asks and the practice's reason. The referral itself is not cancelled.",
    "why": "In 360X the practice asks, and the dentist answers. Treatment may already have begun."
   },
   {

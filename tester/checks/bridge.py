@@ -207,6 +207,19 @@ def _attached(resources: list[dict[str, Any]]) -> list[bytes]:
 
 
 Address = dict[str, dict[str, Any]]
+# What a referral with problems, medicines, allergies, insurance and a note can become
+KINDS = {"Patient", "Organization", "Practitioner", "PractitionerRole", "Coverage", "DocumentReference", "Binary", "ServiceRequest", "Task", "Provenance",
+         "Condition", "MedicationRequest", "AllergyIntolerance", "List"}
+# What the notes of UC08 do not say about any medicine or allergy
+NOT_SAID = ("doNotPerform", "dosageInstruction", "criticality", "reaction")
+
+
+def _references(what: Any) -> list[dict[str, Any]]:
+    if isinstance(what, list):
+        return [r for x in what for r in _references(x)]
+    if not isinstance(what, dict):
+        return []
+    return ([what] if isinstance(what.get("reference"), str) else []) + [r for x in what.values() for r in _references(x)]
 
 
 def addresses(resources: list[dict[str, Any]], answer: dict[str, Any]) -> Address:
@@ -282,6 +295,20 @@ def compare_with_order(message: str, resources: list[dict[str, Any]], number: st
         for element in ("subject", "patient", "for", "beneficiary"):
             if element in r and _named(where, r[element]) is not patient:
                 problems.append(f"A {r['resourceType']} is not about the patient of the order ({element}).")
+    # From the request a dentist must find all the rest: the note, the problems, the medication list
+    if _named(where, work.get("focus")) is not request:
+        problems.append("The Task does not point to the ServiceRequest (focus).")
+    reached, todo = [request], [request]
+    while todo:
+        for r in (_named(where, x) for x in _references(todo.pop())):
+            if r and not any(r is x for x in reached):
+                reached.append(r)
+                todo.append(r)
+    lost = {str(r.get("resourceType")) for r in resources if r.get("resourceType") not in ("Task", "Provenance") and not any(r is x for x in reached)}
+    if lost:
+        problems.append(f"Nothing leads from the ServiceRequest to: {', '.join(sorted(lost))}.")
+    if other := sorted({str(r.get("resourceType")) for r in resources} - KINDS):
+        problems.append(f"The message has nothing that could be: {', '.join(other)}.")
     performer = (request.get("performer") or [None])[0]
     owner = [work["owner"]] if "owner" in work else []      # a Task can have none until the dentist accepts
     for number_of_field, who, there in ((4, "sends", [request.get("requester"), work.get("requester")]), (6, "receives", [performer, *owner])):
@@ -292,16 +319,20 @@ def compare_with_order(message: str, resources: list[dict[str, Any]], number: st
     if (xdm.field(message, "ORC", 12, 1) not in (value for _, value in _identifiers(doctor))
             or called.get("family") != xdm.field(message, "ORC", 12, 2) or xdm.field(message, "ORC", 12, 3) not in (called.get("given") or [])):
         problems.append("The doctor who refers is not the one of the order, with name and NPI.")
-    plans = sorted((row[4], row[2].split("^")[1], row[36]) for row in xdm.rows(message, "IN1"))
+    plans = sorted((row[4], row[2].split("^")[1], row[36], _date(row[12]), _date(row[13])) for row in xdm.rows(message, "IN1"))
     held = sorted((str(_named(where, (c.get("payor") or [None])[0]).get("name")),
                     next((str(k.get("name")) for k in c.get("class", []) if any(t.get("code") == "plan" for t in (k.get("type") or {}).get("coding", []))), ""),
-                    str(c.get("subscriberId"))) for c in _of(resources, "Coverage"))
+                    str(c.get("subscriberId")), str((c.get("period") or {}).get("start")), str((c.get("period") or {}).get("end"))) for c in _of(resources, "Coverage"))
     if held != plans:
-        problems.append(f"The {len(plans)} insurances of the order are not all there, each with its payer, plan and member number.")
+        problems.append(f"The {len(plans)} insurances of the order are not all there, each with its payer, plan, member number and period.")
     return problems
 
 
-NO_KNOWN = "409137002"      # SNOMED CT: No known drug allergy. It is how FHIR says the C-CDA's "Allergy to drug", negated
+NO_KNOWN = ("http://snomed.info/sct", "409137002")      # SNOMED CT: No known drug allergy. It is how FHIR says the C-CDA's "Allergy to drug", negated
+
+
+def _shown(codes: set[tuple[str, str]]) -> str:
+    return ", ".join(f"{system}|{code}" for system, code in sorted(codes)) or "none"
 
 
 def compare_with_note(note: bytes, resources: list[dict[str, Any]]) -> list[str]:
@@ -310,6 +341,13 @@ def compare_with_note(note: bytes, resources: list[dict[str, Any]]) -> list[str]
     attached = [a for a in _attached(resources) if a in (note, xdm.letter_in(note))]
     if not attached:
         problems.append("The clinician's note is not attached as it was sent.")
+    if len(attached) != len(_attached(resources)):
+        problems.append("A file is attached that the practice did not send.")
+    text = xdm.plain((note + b" " + (xdm.letter_in(note) or b"")).decode("utf-8", "replace"))
+    for said in (n.get("text", "") for r in _of(resources, "ServiceRequest") for n in r.get("note", [])):
+        for line in said.split("\n"):
+            if line != "Letter" and xdm.plain(line) not in text:       # the bridge's title for a plain letter
+                problems.append(f"A note of the ServiceRequest says '{line[:80]}'. Nobody wrote that.")
     if len(attached) != len(set(attached)):
         problems.append("The clinician's note is attached more than once.")
     listed = {"Problems": ("Condition", "code"), "Medications": ("MedicationRequest", "medicationCodeableConcept"), "Allergies": ("AllergyIntolerance", "code")}
@@ -325,9 +363,11 @@ def compare_with_note(note: bytes, resources: list[dict[str, Any]]) -> list[str]
             if words not in items:
                 problems.append(f"{title}: '{words}' is not in the note. Nobody wrote that.")
                 continue
-            codes = {c.get("code") for c in concept.get("coding", [])}
+            codes = {(str(c.get("system")), str(c.get("code"))) for c in concept.get("coding", [])}
+            for more in (e for e in NOT_SAID if r.get(e)):
+                problems.append(f"{title}: '{words}' has {more}. The note does not say that.")
             if codes != items[words]:
-                problems.append(f"{title}: '{words}' has the codes {sorted(map(str, codes))}, and in the note {sorted(items[words])}.")
+                problems.append(f"{title}: '{words}' has the codes {_shown(codes)}, and in the note {_shown(items[words])}.")
             told = [r.get("status")] if kind == "MedicationRequest" else [c.get("code") for s in ("clinicalStatus", "verificationStatus") for c in (r.get(s) or {}).get("coding", [])]
             if not set(told) <= {"active", "confirmed"}:
                 problems.append(f"{title}: '{words}' is {', '.join(map(str, told))}. The note does not say that.")
@@ -439,8 +479,8 @@ def _text(concept: Any) -> str:
 
 
 def _says(line: str, name: str, value: str) -> bool:
-    """The line has the value right after the name: only signs may stand between, no word such as "not"."""
-    return any(re.fullmatch(r"\W*", line[start.end():at.start()]) for start in re.finditer(re.escape(name), line)
+    """The line has the value right after the name: only signs or a date may stand between, no word such as "not"."""
+    return any(re.fullmatch(r"(?:\d{4}-\d\d-\d\d(?:T[\d:.+-]+Z?)?|\W)*", line[start.end():at.start()]) for start in re.finditer(re.escape(name), line)
                for at in re.finditer(re.escape(value) + r"(?!\w)", line) if at.start() >= start.end())
 
 
@@ -452,6 +492,7 @@ def compare_note_with_records(note: bytes, message: str, records: list[dict[str,
     if xdm.field(message, "PID", 3, 1) not in numbers or name != f"{given} {family}" or born != xdm.field(message, "PID", 7):
         problems.append("The Consultation Note is not about the patient of the referral.")
     lines = xdm.lines_of(note)
+    own = sorted({w for r in records for w in (_text(r.get("code")), r.get("valueString"), r.get("conclusion")) if w}, key=len, reverse=True)
     for r in records:
         what = _text(r.get("code"))
         mine = [line for line in lines if what in line]
@@ -465,11 +506,20 @@ def compare_note_with_records(note: bytes, message: str, records: list[dict[str,
             value = re.sub(r"\s+", " ", r.get("valueString") or _text(r.get("valueCodeableConcept"))).strip()
             if value and not any(_says(line, what, value) for line in mine):
                 problems.append(f"The note does not say '{what}: {value}'.")
+        for line in mine:
+            around = line
+            for words in own:
+                around = around.replace(words, " ")
+            if not isinstance(r.get("valueBoolean"), bool) and re.search(r"\b(not|no|never|denied|refuted|excluded|ruled out)\b", around, re.I):
+                problems.append(f"The note denies this, and the dentist did not: '{line[:120]}'")
+            if any(tooth not in re.findall(r"#\d+", json.dumps(records)) for tooth in re.findall(r"#\d+", line)) or (
+                    r.get("bodySite") and set(re.findall(r"#\d+", around)) - set(re.findall(r"#\d+", json.dumps(r["bodySite"])))):
+                problems.append(f"The note names another tooth than the dentist: '{line[:120]}'")
         if r.get("conclusion") and not any(re.sub(r"\s+", " ", r["conclusion"]).strip() in line for line in mine):
             problems.append(f"The conclusion of '{what}' is not in the note in the dentist's words.")
         for form in r.get("presentedForm", []):
             if form.get("data") and re.sub(r"\s", "", form["data"]) not in re.sub(r"\s", "", note.decode("utf-8")):
-                problems.append(f"The report '{what}' is not attached as the dentist wrote it.")
+                problems.append(f"The report '{what}' is not in the note as the dentist wrote it. (A bridge with a small ODE_ADAPTER_ATTACHMENT_EMBED_MAX_BYTES sends a link: raise it for the test.)")
     recorded = {c.get("code") for r in records for c in _codings(r)}
     for _, code in sorted(xdm.codes_in(note)):
         if code not in recorded:
@@ -556,7 +606,8 @@ def another_patient(ctx: Context) -> Outcome:
 
     # Message and index name the same patient, so only a look at the referral shows that it is the wrong one
     message = _published("08f-cancel-request")
-    another = {xdm.field(message, "PID", 3, 1): "TEST-0000001", f"{xdm.field(message, 'PID', 5, 1)}^{xdm.field(message, 'PID', 5, 2)}": "Test^Another"}
+    another = {xdm.field(message, "PID", 3, 1): "TEST-0000001", f"{xdm.field(message, 'PID', 5, 1)}^{xdm.field(message, 'PID', 5, 2)}": "Test^Another",
+               f"{xdm.field(message, 'PID', 5, 2)} {xdm.field(message, 'PID', 5, 1)}": "Another Test"}
     before = _held(ctx, number)
     ex = _send(ctx, xdm.with_words(package("08f-cancel-request", number), another))
     if ex.status != 422:
@@ -585,6 +636,14 @@ def cancellation(ctx: Context) -> Outcome:
         problems.append(f"The reason '{reason}' is not there in the practice's words.")
     if (NUMBER_SYSTEM, number) not in _identifiers(asked[0]):
         problems.append("The request to cancel does not have the referral number.")
+    message = _published("08f-cancel-request")
+    about, asks = asked[0].get("for") or {}, asked[0].get("requester") or {}
+    if (asked[0].get("focus") or {}).get("reference") != f"Task/{_object(ctx.state['bridge_answers']['text'][0]).get('task_id')}":
+        problems.append("The request to cancel does not point to the Task of the referral (focus).")
+    if about.get("display") != f"{xdm.field(message, 'PID', 5, 2)} {xdm.field(message, 'PID', 5, 1)}" and "reference" not in about:
+        problems.append("The request to cancel is not about the patient of the referral.")
+    if xdm.field(message, "ORC", 12, 2) not in str(asks.get("display")) and "reference" not in asks:
+        problems.append("The request to cancel does not come from the doctor who asks.")
     for r in _of(held, "Task") + _of(held, "ServiceRequest"):
         if r.get("status") in ("cancelled", "revoked"):
             problems.append("The referral was cancelled at once. The practice only asked: the dentist decides.")

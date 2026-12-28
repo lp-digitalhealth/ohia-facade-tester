@@ -133,7 +133,7 @@ python -m tester run --case bridge --out results.json
 | K10 to K13 | The accept, the visit, the findings and the outcome go back as 360X, to the practice that sent the referral |
 | K14 to K16 | A message about another patient is refused, a request to cancel is read, a damaged package is refused |
 
-What is expected comes from the published messages. Not compared: message numbers, times, the dates of findings, and the wording of notes around the clinician's words.
+What is expected comes from the published messages. Not compared: message numbers, times, the dates of problems and findings, the priority, the dentist's name in the visit, and the wording of notes around the clinician's words. So a sentence that a bridge adds to its own note is not noticed, unless it denies a finding, names another tooth or adds a code.
 
 **This case writes.** Each run leaves five invented referrals on the bridge, or on the FHIR server behind it, under new numbers, because a bridge refuses a new request under a number that is already in treatment. The clinician's letters stay as published, so they still name the published number. The message numbers (`MSH-10`) also stay as published, so they are the same at each run. Use the case only with a bridge and a server for tests. If K01 fails, no message is sent.
 

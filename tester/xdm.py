@@ -16,6 +16,8 @@ import zipfile
 from dataclasses import dataclass
 
 INDEX = "METADATA.XML"
+SYSTEMS = {"2.16.840.1.113883.6.96": "http://snomed.info/sct", "2.16.840.1.113883.6.90": "http://hl7.org/fhir/sid/icd-10-cm",
+           "2.16.840.1.113883.6.88": "http://www.nlm.nih.gov/research/umls/rxnorm"}       # how C-CDA and FHIR call them
 REFERRAL_IDS = "urn:ihe:iti:xds:2013:referenceIdList"
 
 
@@ -196,28 +198,34 @@ def field(message: str, segment: str, number: int, part: int | None = None) -> s
 
 # ---- clinical documents --------------------------------------------------------------------------
 
-def _plain(xml: str) -> str:
+def plain(xml: str) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", xml))).strip()
 
 
 def lines_of(document: bytes) -> list[str]:
     """What a person reads in a C-CDA: each item, paragraph and table row by itself, without the markup."""
-    shown = " ".join(re.findall(r"<text>.*?</text>", document.decode("utf-8"), re.S))
-    return [_plain(line) for line in re.findall(r"<(item|paragraph|tr)\b[^>]*>(.*?)</\1>", shown, re.S) for line in line[1:]]
+    shown = " ".join(re.findall(r"<text\b[^>]*>.*?</text>", document.decode("utf-8"), re.S))
+    return [plain(line) for line in re.findall(r"<(item|paragraph|tr)\b[^>]*>(.*?)</\1>", shown, re.S) for line in line[1:]]
 
 
-def items_of(document: bytes, title: str) -> dict[str, set[str]]:
+def _coded(xml: str) -> set[tuple[str, str]]:
+    """Each code with its system."""
+    pairs = {(m[1], c[1]) for t in re.findall(r"<[^>]+>", xml) if (m := re.search(r'\bcodeSystem="([^"]*)"', t)) and (c := re.search(r'\bcode="([^"]*)"', t))}
+    return {(SYSTEMS.get(system, f"urn:oid:{system}"), code) for system, code in pairs}
+
+
+def items_of(document: bytes, title: str) -> dict[str, set[tuple[str, str]]]:
     """The items listed in the section with this title, in the clinician's words, and the codes that stand with each."""
     for section in re.findall(r"<section\b.*?</section>", document.decode("utf-8"), re.S):
         if f"<title>{title}</title>" not in section:
             continue
         shown = re.search(r"<text\b.*?</text>", section, re.S)
-        found: dict[str, set[str]] = {}
+        found: dict[str, set[tuple[str, str]]] = {}
         for number, words in re.findall(r'<(?:item|paragraph) ID="([^"]*)"[^>]*>(.*?)</(?:item|paragraph)>', shown[0] if shown else "", re.S):
             # The code whose original text is this item; and the codes that translate it
             coded = [c for c in re.findall(r"<(value|code)\b([^>]*[^/])>((?:(?!</\1>).)*?)</\1>", section, re.S)
                      if f'<originalText><reference value="#{number}"/>' in c[2]]
-            found[_plain(words)] = {c for _, own, inside in coded for c in re.findall(r'\bcode="([^"]+)"', own + inside)}
+            found[plain(words)] = _coded("".join(f"<{own}>{inside}" for _, own, inside in coded))
         return found
     return {}
 
@@ -225,9 +233,7 @@ def items_of(document: bytes, title: str) -> dict[str, set[str]]:
 def codes_in(document: bytes) -> set[tuple[str, str]]:
     """The code systems and codes in the entries of a C-CDA, without HL7's own and LOINC, which say what an entry is."""
     entries = " ".join(re.findall(r"<entry\b.*?</entry>", document.decode("utf-8"), re.S))
-    tags = re.findall(r"<(?:code|value|translation)\b[^>]*>", entries)
-    pairs = {(m[1], c[1]) for t in tags if (m := re.search(r'\bcodeSystem="([^"]*)"', t)) and (c := re.search(r'\bcode="([^"]*)"', t))}
-    return {(system, code) for system, code in pairs if not system.startswith("2.16.840.1.113883.5.") and system != "2.16.840.1.113883.6.1"}
+    return {(system, code) for system, code in _coded(entries) if not re.match(r"urn:oid:2\.16\.840\.1\.113883\.(5\.|6\.1$)", system)}
 
 
 def patient_of(document: bytes) -> tuple[set[str], str, str]:
@@ -237,7 +243,7 @@ def patient_of(document: bytes) -> tuple[set[str], str, str]:
     role = text.split("<providerOrganization")[0]
     name = re.search(r"<name\b.*?</name>", role, re.S)
     born = re.search(r'<birthTime\b[^>]*value="([^"]*)"', role)
-    return set(re.findall(r'<id\b[^>]*extension="([^"]*)"', role)), _plain(name[0]) if name else "", born[1] if born else ""
+    return set(re.findall(r'<id\b[^>]*extension="([^"]*)"', role)), plain(name[0]) if name else "", born[1] if born else ""
 
 
 def letter_in(document: bytes) -> bytes | None:
