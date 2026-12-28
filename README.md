@@ -1,6 +1,6 @@
 # ohia-facade-tester
 
-Tests the OHIA FHIR test server the way a real partner would, and teaches developers new to FHIR what each step means.
+Tests the OHIA FHIR test server the way a real partner would, tests a team's own [360X bridge](https://github.com/lp-digitalhealth/ode-360x-adapter), and teaches developers new to FHIR what each step means.
 
 Two purposes:
 
@@ -20,6 +20,7 @@ It is deployed **separately** from the server it tests.
 | `payer-notice` case (7 steps, UC07 interaction 1) | Built. Run on one machine against the **real server jar** (branch `claude/happy-ptolemy-4egn1q`) with a stand-in HAPI: 7 of 7 pass. Since then also run against a real HAPI in the server repository's build (see below the table). **Not** run against the live server. It needs the server release that has `GET /ode/payer/notifications` |
 | `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. Since then also run against a real HAPI in the server repository's build (see below the table). **Not run against the live server.** |
 | `closing-loop` case (9 steps) | Built, unit tested. Run on 2026-12-22 against the whole server as `deploy/` installs it (Caddy, HAPI, PostgreSQL, server jar from `main`) on one machine: 9 of 9. Also run in the server repository's build (see below the table). **Not** run against the live server |
+| `bridge` case (16 steps, UC08) | Built. Tests a team's own 360X bridge, and needs no test server. Run against the released bridge 1.0.0 in every build here, also with the bridge broken on purpose at each step |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
 | GitHub Actions in this repository | The unit tests run on every pull request and on `main` (`.github/workflows/ci.yml`) |
 | Teaching site, second-VM automation | Not built yet |
@@ -113,6 +114,29 @@ python -m tester run --case arex-callback
 
 The control token never appears in a report. Not built yet: the automation that creates the public receiver host, and a run of this case against the live server.
 
+### The `bridge` case
+
+Tests a [360X bridge](https://github.com/lp-digitalhealth/ode-360x-adapter) with the published messages and records of UC08. It plays the kidney practice that sends the referral, and the dental system that answers. **It needs only the bridge**, not the test server.
+
+```bash
+python -m tester load uc08
+export BRIDGE_URL=http://localhost:8000
+export BRIDGE_TOKEN=...                   # ODE_ADAPTER_INBOUND_TOKEN in the bridge's settings
+python -m tester run --case bridge --out results.json
+```
+
+| Steps | What they check |
+|---|---|
+| K01, K02 | The bridge is set up for a test: it writes real packages (`xdm-zip`) and does not send them on (`capture`). A wrong token is refused |
+| K03 to K07 | The referral arrives complete in each of its five forms, in the clinician's words, without added codes |
+| K08, K09 | What could not be carried over is named. The same referral sent twice is stored once |
+| K10 to K13 | The accept, the visit, the findings and the outcome go back as 360X, to the practice that sent the referral |
+| K14 to K16 | A message about another patient is refused, a request to cancel is read, a damaged package is refused |
+
+What is expected comes from the published messages. Not compared: message numbers, times, and the wording of notes.
+
+**This case writes.** Each run leaves five invented referrals on the bridge, under new numbers, because a bridge refuses a new request under a number that is already in treatment. The clinician's letters stay as published, so they still name the published number. Use it only on a bridge for tests. If K01 fails, no message is sent.
+
 ### The `payer-notice` case
 
 Plays a referring practice that tells the member's dental plan about a referral (UC07 interaction 1). It sends a small referral whose Bundle carries the notice, then checks from the plan's side that the notice is listed and can be found again by the referral id, and that a note addressed to a clinician is not shown to the plan.
@@ -148,17 +172,18 @@ python -m tester run --case hie-referral --out results.json
 ## Safety
 
 - The token is read from the environment only and is replaced by `***` everywhere in the report, including inside response bodies.
-- The `baseline` and `patient-access` checks are read-only; `arex-callback`, `payer-notice`, `hie-referral` and `closing-loop` write and say so. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
+- The `baseline` and `patient-access` checks are read-only; `arex-callback`, `payer-notice`, `hie-referral`, `closing-loop` and `bridge` write and say so. The write-style probes (B05, P15) are built so that even a wrongly open server stores nothing.
 - Reports name the target host only.
 
 ## Tests
 
 ```bash
 python -m tester load
+pip install "ode-360x-adapter[server,fhir] @ https://github.com/lp-digitalhealth/ode-360x-adapter/releases/download/v1.0.0/ode_360x_adapter-1.0.0-py3-none-any.whl"
 python -m unittest discover -s . -t .
 ```
 
-The unit tests run against a local model of the server (`tests/fake_server.py`) with switches that break one rule at a time, so each check is shown to fail when the thing it guards is broken. A model is not the server: the real run is the final proof.
+The unit tests run against a local model of the server (`tests/fake_server.py`) with switches that break one rule at a time, so each check is shown to fail when the thing it guards is broken. A model is not the server: the real run is the final proof. The `bridge` case is tested with the real, released bridge. Without it, those tests are skipped.
 
 ## Adding a case
 

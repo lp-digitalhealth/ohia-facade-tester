@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -47,15 +48,15 @@ def main(argv: list[str] | None = None) -> int:
             print(str(e), file=sys.stderr)
             return 2
 
-    try:
-        cfg = from_env()
-    except ConfigError as e:
-        print("Configuration error: " + str(e), file=sys.stderr)
-        return 2
-    ids = args.case or available_cases()
+    ids = args.case or _cases_for_this_setup()
     unknown = [c for c in ids if c not in available_cases()]
     if unknown:
         print("Unknown case(s): " + ", ".join(unknown), file=sys.stderr)
+        return 2
+    try:
+        cfg = from_env(server=any(not _for_a_bridge(c) for c in ids), bridge=any(map(_for_a_bridge, ids)))
+    except ConfigError as e:
+        print("Configuration error: " + str(e), file=sys.stderr)
         return 2
 
     held = testdata.loaded()
@@ -79,6 +80,16 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if report["summary"]["failed"] == 0 else 1
 
 
+def _for_a_bridge(case_id: str) -> bool:
+    return load_case(case_id).get("target") == "bridge"
+
+
+def _cases_for_this_setup() -> list[str]:
+    """Without --case: the cases of the test server, of the bridge, or both, by which addresses are set."""
+    bridge, server = bool(os.environ.get("BRIDGE_URL")), bool(os.environ.get("BASE_URL"))
+    return [c for c in available_cases() if (bridge if _for_a_bridge(c) else server or not bridge)]
+
+
 def _load(args) -> int:
     if not args.show:
         done = testdata.load(args.use_case, args.version)
@@ -92,8 +103,6 @@ def _load(args) -> int:
 
 
 def _load_into_server(args) -> int:
-    import os
-
     use_cases = list(testdata.loaded()) if args.use_case == ["all"] else args.use_case
     if not use_cases:
         raise testdata.DataError("No use case is loaded. Load them first: python -m tester load")
@@ -105,7 +114,6 @@ def _load_into_server(args) -> int:
 
 
 def _run_receiver(args) -> int:
-    import os
     import time
 
     from .receiver import ArexReceiver, ReceiverError

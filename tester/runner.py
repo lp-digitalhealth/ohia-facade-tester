@@ -82,7 +82,7 @@ def run_case(case_id: str, ctx: Context) -> dict[str, Any]:
     from . import checks  # noqa: F401
 
     case = load_case(case_id)
-    secrets = [ctx.cfg.api_token, ctx.cfg.receiver_control_token]
+    secrets = [ctx.cfg.api_token, ctx.cfg.receiver_control_token, ctx.cfg.bridge_token]
     steps = []
     for spec in case["steps"]:
         fn = REGISTRY.get(spec["id"])
@@ -119,7 +119,7 @@ def run_cases(case_ids: list[str], cfg: Config, http: HttpClient | None = None) 
     steps = [s for c in cases for s in c["steps"]]
     return {
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-        "target": urlsplit(cfg.base_url).netloc,  # host only
+        "target": ", ".join(dict.fromkeys(urlsplit(cfg.bridge_url if load_case(c).get("target") == "bridge" else cfg.base_url).netloc for c in case_ids)),  # hosts only
         "summary": {"steps": len(steps), "passed": sum(1 for s in steps if s["passed"]),
                     "failed": sum(1 for s in steps if not s["passed"])},
         "cases": cases,
