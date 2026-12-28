@@ -144,7 +144,7 @@ class Load(unittest.TestCase):
         self.assertEqual({"uc03": OLD}, json.loads(out_file.read_text())["test_data"])
 
     def test_each_case_names_what_it_uses(self):
-        self.assertEqual({"hie-referral": ["uc03"], "arex-callback": ["uc04a"]},
+        self.assertEqual({"hie-referral": ["uc03"], "arex-callback": ["uc04a"], "bridge": ["uc08"]},
                          {c: needs for c in runner.available_cases() if (needs := runner.load_case(c).get("needs"))})
         from tester.checks.hie_referral import referral_bundle
         from tester.receiver import build_payload

@@ -1,0 +1,108 @@
+{
+ "id": "bridge",
+ "target": "bridge",
+ "needs": [
+  "uc08"
+ ],
+ "title": "A 360X bridge: a kidney practice refers a patient to a dentist, and gets the answers back (UC08)",
+ "summary": "Plays the practice that sends 360X and the dental system that answers. Sends the published referral in its five forms, then the dentist's answers from the published records, a request to cancel, and messages that must be refused. It needs only the bridge (BRIDGE_URL and BRIDGE_TOKEN), not the test server. This case WRITES: it leaves five invented referrals at each run, on the bridge or on the FHIR server behind it, so use it only with a bridge and a server for tests.",
+ "learn": "A medical practice sends a referral as IHE 360X: an HL7 v2 message and a clinical document, in a ZIP package with an index. A dental system reads FHIR. A bridge turns the one into the other, in both directions. The case compares what the bridge made with the published messages. It never uses the bridge's own words as the standard. All messages are published under one referral number, and a bridge refuses a new request under a number that is already in treatment. So each run gives each referral a new number, and gives the package a new index to match. Nothing else in a message is changed, except where a step says so. So the message number (MSH-10) is the published one at each run. The message numbers, the times and the wording of notes are not compared.",
+ "steps": [
+  {
+   "id": "K01",
+   "title": "The bridge is there, and set up for a test",
+   "expect": "GET /plugins returns 200. Answers are written as real 360X packages (codec xdm-zip) and are not sent on (transport capture).",
+   "why": "The case makes answers to an invented practice. A bridge that sends its answers on would send them to somebody. If this step fails, no later step sends anything."
+  },
+  {
+   "id": "K02",
+   "title": "A referral without the right token is refused",
+   "expect": "The coded referral without a token, and with a wrong one, returns 401. The bridge holds nothing of it.",
+   "why": "The address for 360X is open to the outside. Without this check anyone could put a patient into the dentist's system."
+  },
+  {
+   "id": "K03",
+   "title": "The coded referral arrives complete",
+   "expect": "Message 01 returns 200. The FHIR that the bridge holds has the patient, the referral, both practices, the doctor and both insurances of the order; every problem, medication and allergy in the clinician's words; for each of them the codes of the note and no others; and the note itself, unchanged. No problem, medicine, allergy or file is there twice, or that nobody sent. From the referral, links lead to all the rest.",
+   "why": "This is standard 360X: an HL7 v2 order with a C-CDA Referral Note whose entries are coded. What is compared comes from the message, not from the bridge."
+  },
+  {
+   "id": "K04",
+   "title": "The referral with text in its sections arrives complete",
+   "expect": "Message 02, checked in the same way.",
+   "why": "Many systems write a C-CDA with sections but without codes. The words must arrive, and the bridge must not add codes by itself."
+  },
+  {
+   "id": "K05",
+   "title": "The referral with a letter in a C-CDA arrives complete",
+   "expect": "Message 03a: the order is checked in the same way, and the letter is attached unchanged.",
+   "why": "This is not standard 360X, but it is sent. A referral can be just a note."
+  },
+  {
+   "id": "K06",
+   "title": "The referral with a PDF in a C-CDA arrives complete",
+   "expect": "Message 03b: the order is checked in the same way, and the PDF is attached unchanged.",
+   "why": "The bridge can not read a PDF. So it has to pass it on whole."
+  },
+  {
+   "id": "K07",
+   "title": "The referral with a plain letter arrives complete",
+   "expect": "Message 03c, which is published without a package: the tester packs the order and the letter. Checked in the same way.",
+   "why": "The simplest referral of all: an order and a letter."
+  },
+  {
+   "id": "K08",
+   "title": "The bridge names what it could not carry over",
+   "expect": "Each answer has loss_notes. For message 02 they name each problem and medication that came without a code. For 03a to 03c they say that the form is not standard 360X, and for the PDF that its text was not read.",
+   "why": "Something is lost in every translation. The person who looks after the bridge has to know what."
+  },
+  {
+   "id": "K09",
+   "title": "The same referral sent twice is stored once",
+   "expect": "Message 01 again: the answer says already_received, and the FHIR that the bridge holds is the same as before.",
+   "why": "Messages are sent again when an answer gets lost. The dentist must not see two referrals."
+  },
+  {
+   "id": "K10",
+   "title": "The dentist accepts, and the practice is told",
+   "expect": "The published Task (accepted) gives a 360X package. Its event, order status, patient, referral number, sender and receiver, with the address, are those of message 04, and its index fits its files.",
+   "why": "The answer goes to the practice that sent the referral, in the form that its system reads."
+  },
+  {
+   "id": "K11",
+   "title": "A visit is booked, and the practice is told",
+   "expect": "The date and time of message 05, said in local time as a dental system does, give an appointment message with the same event, date, time, patient, referral number and receiver.",
+   "why": "The published records have no Appointment, so the date and time come from the message itself."
+  },
+  {
+   "id": "K12",
+   "title": "The dentist's findings reach the doctor",
+   "expect": "The published records of the first visit give an interim result like message 06, with a Consultation Note about the same patient, that has each finding with its value, and each diagnosis, in the dentist's words.",
+   "why": "The doctor plans the transplant with these findings. Dental findings are text: the words count."
+  },
+  {
+   "id": "K13",
+   "title": "The outcome reaches the doctor",
+   "expect": "The published records of the treatment and the report give an outcome like message 07, with a Consultation Note that has each of them, and the report, in the dentist's words. \"Active oral infection: no\" must not turn into yes.",
+   "why": "Now the loop is closed: the practice that asked knows what was done."
+  },
+  {
+   "id": "K14",
+   "title": "A message about another patient is refused",
+   "expect": "Message 08f under the number of a referral, but with an invented other patient, returns 422. What the bridge holds does not change.",
+   "why": "A number can be typed wrong. A cancellation for one patient must never reach the referral of another."
+  },
+  {
+   "id": "K15",
+   "title": "A request to cancel is read",
+   "expect": "Message 08f returns 200. The bridge holds one Task with the code abort, status requested, that points to the referral and has its patient, the doctor who asks and the practice's reason. The referral itself is not cancelled.",
+   "why": "In 360X the practice asks, and the dentist answers. Treatment may already have begun."
+  },
+  {
+   "id": "K16",
+   "title": "A damaged package is refused",
+   "expect": "Message 01 cut in half, and with a note that was changed without its index, returns 422. The bridge holds nothing of it.",
+   "why": "The index of a package has the size and hash of each file. A bridge that does not check them can pass on a wrong medication."
+  }
+ ]
+}
