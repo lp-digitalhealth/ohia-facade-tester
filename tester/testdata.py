@@ -87,7 +87,7 @@ def load(use_cases: list[str], version: str = CHECKED_VERSION, folder: Path | No
         try:
             _put(folder, use_case, found[use_case], commit)
         except OSError as e:
-            raise DataError(f"{use_case} can not be written to {folder}: {e}. "
+            raise DataError(f"{use_case} can not be written to {folder}: {e}. Load it again. "
                             f"Loaded before that: {', '.join(done) or 'none'}. The others are as they were.") from e
         done[use_case] = commit
     return done

@@ -169,13 +169,13 @@ def _one_by_one(server: str, entries: dict[str, dict[str, Any]], token: str, htt
         for circle in _circles(left):
             ex = _send(server, "transaction", [left[a] for a in circle], token, http)
             answers = _answers(ex) if ex.status == 200 else []
-            if len(answers) == len(circle):
+            if len(answers) == len(circle) and all(_status(a)[:1] == "2" for a in answers):
                 for address, answer in zip(circle, answers):
                     count[_status(answer)[:3]] += 1
                     del left[address], refused[address]
             elif ex.status in (400, 409, 412, 422):
                 for address in circle:
-                    refused[address] = _reason(ex)
+                    refused[address] = f"{_reason(ex)} (sent together with {', '.join(a for a in circle if a != address)}: they point to each other)"
             else:
                 return refused, _reason(ex)
         if len(left) == before:

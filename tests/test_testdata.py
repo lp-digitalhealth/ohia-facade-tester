@@ -126,6 +126,12 @@ class Load(unittest.TestCase):
         self.assertIn("python -m tester load uc03", err)
         run.assert_not_called()
 
+    def test_with_a_receiver_elsewhere_that_one_holds_the_use_case(self):
+        with mock.patch.dict("os.environ", {"BASE_URL": "https://server.example.org", "API_TOKEN": "t", "RECEIVER_URL": "https://receiver.example.org"}), \
+                mock.patch("tester.__main__.run_cases", return_value={"summary": {"failed": 0}}) as run, mock.patch("tester.__main__._print"):
+            self.assertEqual(0, self.run_main("run", "--case", "arex-callback")[0])
+        run.assert_called_once()
+
     def test_a_run_says_which_version_it_used(self):
         testdata.load([], archive=sample())
         out_file = self.folder.parent / "report.json"

@@ -148,6 +148,17 @@ class LoadInto(unittest.TestCase):
         self.assertIn("points to Subscription/s, also refused", refused[1])
         self.assertIn("3 were new", self.text())
 
+    def test_a_refused_circle_says_that_its_records_go_together(self):
+        self.publish("uc05", {1: [entry("Organization/a", link=[{"reference": "Endpoint/b"}]), entry("Endpoint/b", link=[{"reference": "Organization/a"}])]})
+        self.assertFalse(self.load(Server(refuses={"Organization/a"}), ("uc05",)))
+        self.assertIn("(sent together with Organization/a: they point to each other)", self.text())
+
+    def test_a_circle_that_is_not_answered_with_success_is_not_stored(self):
+        self.publish("uc05", {1: [entry("Organization/a", link=[{"reference": "Endpoint/b"}]), entry("Endpoint/b", link=[{"reference": "Organization/a"}])]})
+        odd = json.dumps({"entry": [{"response": {"status": "422"}}] * 2}).encode()
+        self.assertFalse(self.load(Server(answers=[(422, b""), None, (200, odd)]), ("uc05",)))
+        self.assertIn("At least 0 of 2", self.text())
+
     def test_what_is_not_known_is_not_said(self):
         for status, words in ((401, "Nothing was written"), (307, "Nothing was written"), (202, "not known"), (303, "not known"),
                               (503, "not known"), (200, "not known")):
