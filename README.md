@@ -143,9 +143,11 @@ What is expected comes from the published messages. Not compared: message number
 You play the doctor in your browser. The page runs **on your computer**; the bridge and the FHIR server can be anywhere.
 
 1. **Choose the transport:** a C-CDA alone, a 360X package with a C-CDA, or a 360X package with a letter. An HL7 v2 message alone is shown, but the bridge does not take it yet.
-2. **The chart opens:** Angela Brooks, from the published records of UC08.
-3. **Send referral** shows what will be sent. **Send to the bridge** sends exactly that.
-4. **Follow it:** what the bridge answered, and the referral as it is stored on the FHIR server.
+2. **Order it from the chart** of Angela Brooks (the published records of UC08): **Add order**, type `referral`, choose who to refer to, **Accept**, **Sign order**.
+3. **Outgoing referrals:** the signed referral waits there as "To send", with what will be sent. **Send referral** sends exactly that to the bridge.
+4. **Follow it:** what the bridge answered, and the referral as it is stored on the FHIR server. **Refresh status** looks again.
+
+The steps follow what hospitals' public training sheets show for common record systems: order, details, sign, then a list of referrals to send. It is no copy of a product.
 
 ```bash
 python -m tester load uc08

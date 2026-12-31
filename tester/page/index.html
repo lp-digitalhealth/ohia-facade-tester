@@ -14,8 +14,8 @@
 </header>
 <ol class="steps" id="steps">
   <li data-step="1" aria-current="step">1. Transport</li>
-  <li data-step="2">2. Chart</li>
-  <li data-step="3">3. Send</li>
+  <li data-step="2">2. Chart and order</li>
+  <li data-step="3">3. Outgoing referrals</li>
   <li data-step="4">4. Follow</li>
 </ol>
 <p id="problem" class="problem" role="alert" hidden></p>
@@ -26,26 +26,25 @@
   <div id="transports" class="cards"></div>
 </section>
 
-<section id="step-2" hidden>
-  <div class="banner" id="banner"></div>
-  <div class="work">
+<section id="step-2" class="chart" hidden>
+  <aside id="person" class="person" aria-label="Patient"></aside>
+  <div>
     <nav id="tabs" class="tabs" aria-label="Chart"></nav>
     <div id="pane" class="pane"></div>
-    <aside class="order" id="order"></aside>
   </div>
+  <aside class="orders" aria-label="Orders"><h2>Orders</h2><div id="order"></div></aside>
 </section>
 
 <section id="step-3" hidden>
-  <h1 id="sent-title">This is what is sent</h1>
-  <p id="sent-about"></p>
-  <div id="parts"></div>
-  <div class="row"><button id="send" class="main">Send to the bridge</button><button id="back">Back to the chart</button></div>
+  <h1>Outgoing referrals</h1>
+  <div class="pane"><table id="list"></table></div>
+  <div id="detail" class="pane"></div>
 </section>
 
 <section id="step-4" hidden>
   <h1>Where is the referral now?</h1>
   <ol class="way" id="way"></ol>
-  <div class="row"><button id="look" class="main">Look again</button><button id="again">New referral</button></div>
+  <div class="row"><button id="look" class="main">Refresh status</button><button id="to-list">Outgoing referrals</button><button id="again">New referral</button></div>
   <div id="stored"></div>
   <div id="notes"></div>
 </section>

@@ -29,7 +29,7 @@ MOST_HELD = 20
 # How a practice sends its referral. `form`: the published message it is made from. `ready`: a bridge can take it.
 TRANSPORTS: dict[str, dict[str, Any]] = {
     "ccda": {"title": "C-CDA alone", "what": "Only the clinical document, as a practice sends it by secure email.", "form": "coded", "ready": True,
-             "not_carried": "A document alone has no order, so the date to be seen by is not carried. The dentist is told."},
+             "not_carried": "A document alone has no order. The date to be seen by and the insurance do not reach the dentist as data. The dentist is told."},
     "package": {"title": "360X package with a C-CDA", "what": "An HL7 v2 order and the clinical document, in one ZIP file.", "form": "coded", "ready": True,
                 "not_carried": None},
     "letter": {"title": "360X package with a letter", "what": "An HL7 v2 order and a plain letter that only a person can read.", "form": "plain letter", "ready": True,
