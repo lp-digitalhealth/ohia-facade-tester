@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send a referral, end to end</title>
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<header class="top">
+  <strong id="practice">Medical records</strong>
+  <span class="tag">Test system. Invented patients only</span>
+  <span id="where" class="where"></span>
+</header>
+<ol class="steps" id="steps">
+  <li data-step="1" aria-current="step">1. Transport</li>
+  <li data-step="2">2. Chart</li>
+  <li data-step="3">3. Send</li>
+  <li data-step="4">4. Follow</li>
+</ol>
+<p id="problem" class="problem" role="alert" hidden></p>
+
+<main>
+<section id="step-1">
+  <h1>How does this practice send its referral?</h1>
+  <div id="transports" class="cards"></div>
+</section>
+
+<section id="step-2" hidden>
+  <div class="banner" id="banner"></div>
+  <div class="work">
+    <nav id="tabs" class="tabs" aria-label="Chart"></nav>
+    <div id="pane" class="pane"></div>
+    <aside class="order" id="order"></aside>
+  </div>
+</section>
+
+<section id="step-3" hidden>
+  <h1 id="sent-title">This is what is sent</h1>
+  <p id="sent-about"></p>
+  <div id="parts"></div>
+  <div class="row"><button id="send" class="main">Send to the bridge</button><button id="back">Back to the chart</button></div>
+</section>
+
+<section id="step-4" hidden>
+  <h1>Where is the referral now?</h1>
+  <ol class="way" id="way"></ol>
+  <div class="row"><button id="look" class="main">Look again</button><button id="again">New referral</button></div>
+  <div id="stored"></div>
+  <div id="notes"></div>
+</section>
+</main>
+<script src="/page.js"></script>
+</body>
+</html>
