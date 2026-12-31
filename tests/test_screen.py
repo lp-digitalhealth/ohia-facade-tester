@@ -21,13 +21,18 @@ class Http:
 
     def __init__(self, status=200, detail="", stored=True):
         self.status, self.detail, self.stored, self.sent, self.number = status, detail, stored, [], ""
+        self.odd = None
 
     def request(self, method, url, *, headers=None, body=None, bearer=None):
         self.sent.append((method, url, headers, body, bearer))
         ex = lambda status, what: Exchange(method, url, {}, "", status, {}, json.dumps(what).encode())
         if url == BRIDGE + "/360x/inbound":
-            return ex(200, {"referral_id": "x", "loss_notes": ["A note"]}) if self.status == 200 else ex(self.status, {"detail": self.detail})
+            if self.status in (-1, 200) and self.odd is not None:
+                return self.odd if isinstance(self.odd, Exchange) else ex(200, self.odd)
+            return ex(200, {"referral_id": self.number, "loss_notes": ["A note " + TOKENS[0]]}) if self.status == 200 else ex(self.status, {"detail": self.detail})
         entries = []
+        if url.startswith(BRIDGE):
+            return ex(200, {"resources": [{"resourceType": "Task", "id": "9", "status": "requested", "identifier": [{"value": self.number}]}] if self.stored else []})
         if self.stored:
             ident, patient = [{"system": "urn:ohia:referral-id", "value": self.number}], {"reference": "Patient/2"}
             entries = [{"resource": r} for r in (
@@ -85,11 +90,49 @@ class Sending(unittest.TestCase):
             self.assertFalse(answer["accepted"])
             self.assertRegex(answer["why"], why)
 
+    def test_an_answer_that_is_not_a_bridges(self):
+        for odd, accepted in (({}, False), ([1], False), ({"referral_id": "REF-OTHER"}, False),
+                              (Exchange("POST", BRIDGE, {}, "", -1, error="TimeoutError: timed out"), None),
+                              (Exchange("POST", BRIDGE, {}, "", -1, error="ConnectionRefusedError: refused"), False)):
+            with self.subTest(odd):
+                http = Http()
+                http.odd = odd
+                answer = self.go("ccda", http)[3]
+                self.assertIs(accepted, answer["accepted"])
+                self.assertRegex(answer["why"], "may have taken" if accepted is None else "address")
+
+    def test_odd_notes_do_not_break_the_answer(self):
+        for notes in (5, "one note", [1, {}]):
+            http, s = Http(), None
+            s = made(http)
+            number = s.prepare({"transport": "ccda"})["number"]
+            http.odd = {"referral_id": number, "loss_notes": notes, "file": 7}
+            self.assertEqual((True, [], None), (lambda a: (a["accepted"], a["notes"], a["file"]))(s.send({"number": number})))
+
+    def test_odd_records_are_told_as_such(self):
+        for entry in (["x"], [{"resource": {"resourceType": "Task", "identifier": "text"}}]):
+            http = Http()
+            http.request = lambda *a, **k: Exchange(*a, {}, "", 200, {}, json.dumps({"entry": entry}).encode())
+            with self.assertRaisesRegex(screen.ScreenError, "not FHIR as expected"):
+                made(http).follow("REF-0123ABCD")
+
+    def test_what_is_read_of_the_stored_referral(self):
+        ident = [{"value": "REF-1"}]
+        got = screen.story([{"resourceType": "ServiceRequest", "id": "8", "identifier": ident, "occurrencePeriod": {"end": "2027-02-16"}, "insurance": [1, 2],
+                             "reasonReference": [1, 2, 3]}], "REF-1")
+        self.assertEqual(("2027-02-16", 2, 3, None), (got["seen_by"], got["insurance"], got["problems"], got["task_status"]))
+
+    def test_a_password_in_the_address_is_not_shown(self):
+        self.assertEqual("fhir.test", made(Http(), server="https://user:secret@fhir.test").about()["server"])
+
     def test_following_it_to_the_server(self):
         s, http, shown, _ = self.go("ccda")
         found = s.follow(shown["number"])
         self.assertEqual(("the FHIR server", "Angela Brooks", "requested", "ServiceRequest/8"),
                          (found["where"], found["found"]["patient"], found["found"]["task_status"], found["found"]["request_at"]))
+        asked = [url for _, url, _, _, _ in http.sent if url.startswith(SERVER)]
+        self.assertTrue(all("identifier=urn%3Aohia%3Areferral-id%7C" + shown["number"] in url for url in asked))
+        self.assertIn("_include=ServiceRequest:subject", asked[1])
         self.assertEqual({TOKENS[1]}, {bearer for _, url, _, _, bearer in http.sent if url.startswith(SERVER)})
         http.stored = False
         self.assertIsNone(s.follow(shown["number"])["found"])
@@ -102,6 +145,10 @@ class Sending(unittest.TestCase):
     def test_without_a_server_the_bridge_is_asked(self):
         http = Http()
         s = made(http, server="")
+        http.number = "REF-0123ABCD"
+        self.assertEqual(("the bridge", "requested"), (lambda f: (f["where"], f["found"]["task_status"]))(s.follow("REF-0123ABCD")))
+        http.stored = False
+        self.assertIn("DRY_RUN", s.follow("REF-0123ABCD")["hint"])
         with self.assertRaises(screen.ScreenError):
             http.request = lambda *a, **k: Exchange(*a, {}, "", 401)
             s.follow("REF-0123ABCD")
@@ -134,6 +181,8 @@ class Page(unittest.TestCase):
 
     def test_the_page_never_gets_a_token(self):
         number = json.loads(self.ask("POST", "/api/prepare", '{"transport":"package"}', Content_Type="application/json")[1])["number"]
+        self.http.number = number
+        self.assertEqual(422, self.ask("GET", "/api/follow?number=x")[0])
         said = [self.ask("POST", "/api/send", json.dumps({"number": number}), Content_Type="application/json")[1]]
         said += [self.ask("GET", p)[1] for p in ("/", "/page.js", "/page.css", "/api/about", "/api/chart", f"/api/follow?number={number}")]
         for token in TOKENS:

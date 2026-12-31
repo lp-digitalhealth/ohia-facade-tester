@@ -7,6 +7,7 @@ never gets them. The patient is UC08's, from the published records; nothing is a
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import urllib.parse
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import testdata, xdm
-from .checks.bridge import FORMS, NUMBER, NUMBER_SYSTEM, new_number, package
+from .checks.bridge import FORMS, NOTHING_THERE, NUMBER, NUMBER_SYSTEM, new_number, package
 from .config import Config
 from .exchange import Exchange, HttpClient
 
@@ -25,6 +26,7 @@ TABLES = ("patient", "practice", "clinician", "coverage", "problem", "medication
 SAFE = {"Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
                                    "frame-ancestors 'none'", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
 MOST_HELD = 20
+NEVER_LEFT = ("ConnectionRefusedError", "gaierror", "SSL")          # what failed before the referral was sent
 
 # How a practice sends its referral. `form`: the published message it is made from. `ready`: a bridge can take it.
 TRANSPORTS: dict[str, dict[str, Any]] = {
@@ -86,7 +88,7 @@ class Screen:
         self._lock = threading.Lock()
 
     def about(self) -> dict[str, Any]:
-        host = lambda url: urllib.parse.urlsplit(url).netloc
+        host = lambda url: urllib.parse.urlsplit(url).netloc.rpartition("@")[2]
         return {"bridge": host(self.cfg.bridge_url), "server": host(self.cfg.base_url) or None,
                 "transports": [{"id": k} | {n: v[n] for n in ("title", "what", "ready", "not_carried")} for k, v in TRANSPORTS.items()]}
 
@@ -103,12 +105,19 @@ class Screen:
         with self._lock:
             made = self._held.get(str(asked.get("number")))
         if not made:
-            raise ScreenError("This referral is not prepared any more. Open the chart again.")
+            raise ScreenError("This referral is not prepared any more. Order it again from the chart.")
         ex = self.http.request("POST", self.cfg.bridge_url + "/360x/inbound", body=made["data"], bearer=self.cfg.bridge_token,
                                headers={"Content-Type": made["type"], "Accept": "application/json"})
         said = ex.json() if isinstance(ex.json(), dict) else {}
-        return {"number": made["number"], "status": ex.status, "accepted": ex.status == 200, "why": None if ex.status == 200 else self._why(ex, made["transport"]),
-                "referral_id": said.get("referral_id"), "file": said.get("file"), "notes": [str(n) for n in said.get("loss_notes") or []]}
+        notes, file = said.get("loss_notes"), said.get("file")
+        accepted: bool | None = ex.status == 200 and said.get("referral_id") == made["number"]
+        why = None if accepted else self._why(ex, made["transport"])
+        if ex.status == 200 and not accepted:
+            why = "What answered is not a bridge, or not one that took this referral. Is the address of the bridge right?"
+        elif ex.status == -1 and not (ex.error or "").startswith(NEVER_LEFT):
+            accepted, why = None, "The bridge gave no answer in time. It may have taken the referral. Refresh the status before you send another."
+        return {"number": made["number"], "accepted": accepted, "why": why, "file": self._clean(file) if isinstance(file, str) else None,
+                "notes": [self._clean(n) for n in notes if isinstance(n, str)] if isinstance(notes, list) else []}
 
     def follow(self, number: str) -> dict[str, Any]:
         """The referral as it is stored: on the FHIR server if one is set, else as the bridge holds it."""
@@ -120,16 +129,25 @@ class Screen:
             ex = self.http.request("GET", f"{self.cfg.bridge_url}/episodes/{number}/inbox", headers={"Accept": "application/json"}, bearer=self.cfg.bridge_token)
             if ex.status != 200:
                 raise ScreenError("No FHIR server is set (BASE_URL and API_TOKEN), and the bridge does not let its records be read from here. " + self._why(ex))
-            where, resources = "the bridge", (ex.json() or {}).get("resources") or []
-        return {"number": number, "where": where, "found": story(resources, number)}
+            held = ex.json()
+            where, resources = "the bridge", held.get("resources") or [] if isinstance(held, dict) else []
+        try:
+            found = story([r for r in resources if isinstance(r, dict)], number)
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            raise ScreenError(f"The records on {where} could not be read: they are not FHIR as expected.") from None
+        return {"number": number, "where": where, "found": found and {k: self._clean(v) if isinstance(v, str) else v for k, v in found.items()},
+                "hint": None if found or self.cfg.base_url else NOTHING_THERE}
 
     def _on_the_server(self, number: str) -> list[dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
         about = urllib.parse.quote(f"{NUMBER_SYSTEM}|{number}", safe="")
         for query in (f"Task?identifier={about}", f"ServiceRequest?identifier={about}&_include=ServiceRequest:subject"):
             bundle = self._read(query)
-            for e in bundle.get("entry", []):
-                r = e.get("resource") or {}
+            entries = bundle.get("entry") or []
+            for e in entries if isinstance(entries, list) else []:
+                r = e.get("resource") if isinstance(e, dict) else None
+                if not isinstance(r, dict):
+                    raise ScreenError("The FHIR server's answer could not be read: it is not FHIR as expected.")
                 found[f"{r.get('resourceType')}/{r.get('id')}"] = r
         return list(found.values())
 
@@ -141,11 +159,14 @@ class Screen:
             raise ScreenError(f"The FHIR server could not be read. {self._why(ex, of='The FHIR server')}")
         return got
 
+    def _clean(self, text: str) -> str:
+        for secret in filter(None, (self.cfg.bridge_token, self.cfg.api_token)):
+            text = text.replace(secret, "***")
+        return text
+
     def _why(self, ex: Exchange, transport: str = "", of: str = "The bridge") -> str:
         said = ex.json() if isinstance(ex.json(), dict) else {}
-        detail = str(said.get("detail") or "")[:500]
-        for secret in filter(None, (self.cfg.bridge_token, self.cfg.api_token)):
-            detail = detail.replace(secret, "***")
+        detail = self._clean(str(said.get("detail") or ""))[:500]
         if ex.status == -1:
             return f"{of} did not answer. Is it running, and is its address right?"
         if ex.status == 401:
@@ -206,7 +227,8 @@ def serve(cfg: Config, port: int = 8765, http: HttpClient | None = None) -> Thre
 
         def _from_here(self, writes: bool = False) -> bool:
             """Another web site, open in the same browser, must not use this page's address."""
-            here = {f"{name}:{self.server.server_address[1]}" for name in ("127.0.0.1", "localhost")}
+            port = self.server.server_address[1]
+            here = {name + end for name in ("127.0.0.1", "localhost") for end in ([f":{port}", ""] if port == 80 else [f":{port}"])}
             origin = self.headers.get("Origin")
             good = self.headers.get("Host") in here and (not origin or origin in {"http://" + h for h in here}) and (
                 not writes or (self.headers.get("Content-Type") or "").split(";")[0] == "application/json")
@@ -222,8 +244,9 @@ def serve(cfg: Config, port: int = 8765, http: HttpClient | None = None) -> Thre
                 self._answer(200, json.dumps(work()).encode(), "application/json")
             except (ScreenError, testdata.DataError) as e:
                 self._say(422, str(e))
-            except (xdm.PackageError, OSError, KeyError, ValueError, TypeError) as e:
-                self._say(500, f"The tester could not do this ({type(e).__name__}). Load UC08 again: python -m tester load uc08")
+            except (xdm.PackageError, OSError, KeyError, ValueError, TypeError, AttributeError) as e:
+                again = " Load UC08 again: python -m tester load uc08" if self.path in ("/api/chart", "/api/prepare") else ""
+                self._say(500, f"The tester could not do this ({type(e).__name__}).{again}")
 
         def _say(self, status: int, words: str) -> None:
             self._answer(status, json.dumps({"error": words}).encode(), "application/json")
@@ -238,4 +261,7 @@ def serve(cfg: Config, port: int = 8765, http: HttpClient | None = None) -> Thre
         def log_message(self, *args) -> None:
             pass
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class Server(ThreadingHTTPServer):
+        allow_reuse_address = os.name != "nt"          # on Windows it would let a second copy start on the same port
+
+    return Server(("127.0.0.1", port), Handler)

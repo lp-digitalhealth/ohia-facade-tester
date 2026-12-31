@@ -23,6 +23,8 @@
     document.querySelectorAll('#steps li').forEach(function (li) {
       if (Number(li.dataset.step) === step) { li.setAttribute('aria-current', 'step'); } else { li.removeAttribute('aria-current'); }
     });
+    var h = document.querySelector('#step-' + step + ' h1');
+    if (h) { h.tabIndex = -1; h.focus(); }                    // a screen reader says where we are now
     window.scrollTo(0, 0);
   }
   function busy(button, work) {
@@ -180,7 +182,7 @@
     referrals.forEach(function (r) {
       var row = el('tr'), last = el('td'), o = el('button', 'Open');
       [r.made.number, chart.patient.family_name + ', ' + chart.patient.given_name, chart.dentist_practice.name, chart.order.seen_by, r.transport.title].forEach(function (c) { row.append(el('td', c)); });
-      row.append(el('td', r.state, 'state'));
+      row.append(el('td', r.sending ? 'Sending' : r.state, 'state'));
       o.setAttribute('aria-label', 'Open ' + r.made.number);
       o.addEventListener('click', function () { if (r.sent) { follow(r); } else { worklist(r); } });
       last.append(o);
@@ -206,8 +208,9 @@
     r.sending = true;
     return ask('/api/send', { number: r.made.number }).then(function (got) {
       r.sent = got;
-      r.state = got.accepted ? 'Sent' : 'Not taken';
-      return follow(r);
+      r.state = got.accepted ? 'Sent' : got.accepted === null ? 'No answer yet' : 'Not taken';
+      if (current === r && !$('step-3').hidden) { return follow(r); }
+      if (!$('step-3').hidden) { worklist(); }                // the person went on to something else meanwhile
     }).finally(function () { r.sending = false; });
   }
 
@@ -217,21 +220,22 @@
     clear($('stored'));
     notes(r);
     way(r, null);
-    $('look').hidden = !r.sent.accepted;
+    $('look').hidden = r.sent.accepted === false;
+    $('look').disabled = false;
     show(4);
-    return r.sent.accepted ? look(r) : undefined;
+    return r.sent.accepted === false ? undefined : look(r);
   }
   function way(r, found, trouble) {
     var host = clear($('way')), sent = r.sent;
     function stop(title, words, state) { var li = el('li', null, state); li.append(el('strong', title), el('span', words)); host.append(li); }
     stop(chart.practice.name, 'Sent ' + sent.number + ' as ' + r.transport.title + '.', 'good');
-    stop('Bridge', sent.accepted ? 'Took the referral.' + (sent.file ? ' It wrote a file: ' + sent.file : '') : sent.why, sent.accepted ? 'good' : 'bad');
-    if (!sent.accepted) { return; }
+    stop('Bridge', sent.accepted ? 'Took the referral.' + (sent.file ? ' It wrote a file: ' + sent.file : '') : sent.why, sent.accepted ? 'good' : sent.accepted === null ? 'unsure' : 'bad');
+    if (sent.accepted === false) { return; }
     var last = about.server ? 'FHIR server' : 'Stored records';
     if (trouble) { stop(last, trouble, 'bad'); return; }
     if (!found) { stop(last, 'Looking.', ''); return; }
     if (found.found) { stop(last, 'The referral is on ' + found.where + '.', 'good'); return; }
-    stop(last, 'The referral is not on ' + found.where + '.' + (sent.file ? ' The bridge writes files and is not connected to the FHIR server.' : ''), 'bad');
+    stop(last, 'The referral is not on ' + found.where + '.' + (sent.file ? ' The bridge writes files and is not connected to the FHIR server.' : found.hint ? ' ' + found.hint : ' If the bridge\'s setting ODE_ADAPTER_DRY_RUN is true, or it is not connected to this server, it stores nothing here.'), 'bad');
   }
   function look(r) {
     return ask('/api/follow?number=' + encodeURIComponent(r.made.number)).then(function (got) {

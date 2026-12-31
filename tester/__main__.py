@@ -126,6 +126,8 @@ def _run_screen(args) -> int:
 
     try:
         cfg = from_env(server=bool((os.environ.get("BASE_URL") or "").strip()), bridge=True)
+        if not (cfg.api_token + cfg.bridge_token).isascii():
+            raise ConfigError("API_TOKEN or BRIDGE_TOKEN has a character that no token has, such as a curly quote. Copy it again.")
         screen.chart()                    # says at once if UC08 is not loaded
         server = screen.serve(cfg, args.port)
     except (ConfigError, testdata.DataError) as e:

@@ -1,0 +1,74 @@
+// Plays the doctor on the page. Run by test_screen_page.py.
+const assert = require('assert');
+let playwright;
+try { playwright = require('playwright-core'); } catch (e) { playwright = require('playwright'); }
+
+(async () => {
+  const browser = await playwright.chromium.launch(process.env.SCREEN_CHROME ? { channel: process.env.SCREEN_CHROME } : {});
+  const page = await browser.newPage(), wrong = [];
+  page.setDefaultTimeout(10000);
+  page.on('pageerror', e => wrong.push(e.message));
+  const order = async transport => {
+    await page.click('#transport-' + transport);
+    await page.click('#add-order');
+    await page.fill('#order-search', 'referral');
+    await page.click('#order-referral');
+    assert(await page.isDisabled('#accept'), 'nobody is chosen yet');
+    await page.fill('#refer-to', 'okafor');
+    await page.click('#pick-dentist');
+    await page.click('#accept');
+    await page.click('#sign');
+    await page.waitForSelector('#send-referral');
+    return page.innerText('#list tr:nth-child(2) td');
+  };
+  await page.goto(process.argv[2]);
+  await page.waitForSelector('#transport-ccda');
+  assert(await page.isHidden('#step-2'), 'the transport comes before the chart');
+  assert(await page.isDisabled('#transport-v2'), 'a transport that is not ready can not be chosen');
+
+  // 1. The person goes on while the bridge is slow: the answer does not move them, and names its own transport.
+  const first = await order('ccda');
+  await page.dblclick('#send-referral');
+  await page.click('#back');
+  await page.click('#other');
+  await page.waitForTimeout(2500);
+  assert(await page.isVisible('#step-1'), 'a late answer moved the person');
+
+  // 2. Refused. Nothing of the first referral stands below it.
+  const second = await order('package');
+  await page.click('#send-referral');
+  await page.waitForSelector('.way .bad');
+  let way = await page.innerText('#way');
+  assert(way.includes(second) && way.includes('answered 500') && !way.includes('Took'), way);
+  assert.strictEqual(await page.innerText('#stored'), '');
+  assert(await page.isHidden('#look'));
+
+  // The first one, opened from the list.
+  await page.click('#to-list');
+  await page.click(`[aria-label="Open ${first}"]`);
+  await page.waitForSelector('#stored-referral');
+  way = await page.innerText('#way');
+  assert(way.includes(first + ' as C-CDA alone') && way.includes('Took the referral'), way);
+
+  // 3. No answer in time, but taken.
+  await page.click('#again');
+  await order('letter');
+  await page.click('#send-referral');
+  await page.waitForSelector('#stored-referral');
+  way = await page.innerText('#way');
+  assert(way.includes('may have taken') && way.includes('is on the FHIR server'), way);
+  assert(await page.isVisible('#look'));
+
+  await page.click('#again');
+  await page.click('#transport-ccda');
+  await page.waitForSelector('#tabs button');
+  for (const width of [320, 1360]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const tab of await page.$$('#tabs button')) {
+      await tab.click();
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${await tab.innerText()} is too wide at ${width}`);
+    }
+  }
+  assert.deepStrictEqual(wrong, []);
+  await browser.close();
+})().catch(e => { console.error(e); process.exit(1); });

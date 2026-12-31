@@ -33,3 +33,6 @@ __pycache__/
 
 # The use cases of ohia-test-data, from `python -m tester load`
 test-data/
+
+# What drives the browser in the tests
+node_modules/
