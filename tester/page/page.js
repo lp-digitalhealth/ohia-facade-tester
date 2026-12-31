@@ -85,7 +85,7 @@
     return b;
   }
   function noOrder() {
-    clear($('order')).append(el('p', 'No orders to sign.'), button('add-order', 'Add order', search, true), button('other', 'Choose another transport', function () { show(1); }));
+    clear($('order')).append(el('p', 'No orders to sign.'), el('p', 'Transport: ' + chosen.title), button('add-order', 'Add order', search, true), button('other', 'Choose another transport', function () { show(1); }));
   }
   function field(name, input, value, locked) {
     var l = el('label', name);
@@ -144,6 +144,7 @@
     var transport = chosen;
     return ask('/api/prepare', { transport: transport.id }).then(function (made) {
       referrals.unshift({ transport: transport, made: made, sent: null, state: 'To send' });
+      keep();
       noOrder();
       worklist(referrals[0]);
     });
@@ -175,14 +176,29 @@
 
   // 3. The list of outgoing referrals
   function worklist(referral) {
-    var t = clear($('list')), head = el('tr');
     current = referral || current;
+    drawList();
+    show(3);
+  }
+  function keep() {                                          // so that the list is still there after a reload
+    $('open-list').hidden = !referrals.length;
+    try {
+      sessionStorage.setItem('referrals', JSON.stringify(referrals.map(function (r) { return { transport: r.transport, made: r.made, sent: r.sent, state: r.state === 'Sending' ? 'No answer yet' : r.state }; })));
+    } catch (e) { /* no room, or not allowed: the list lasts until a reload */ }
+  }
+  function changed(r, state) {
+    r.state = state;
+    keep();
+    if (!$('step-3').hidden) { drawList(); }
+  }
+  function drawList() {
+    var t = clear($('list')), head = el('tr');
     ['Referral', 'Patient', 'Refer to', 'See by', 'Transport', 'Status', ''].forEach(function (h) { head.append(el('th', h)); });
     t.append(head);
     referrals.forEach(function (r) {
       var row = el('tr'), last = el('td'), o = el('button', 'Open');
       [r.made.number, chart.patient.family_name + ', ' + chart.patient.given_name, chart.dentist_practice.name, chart.order.seen_by, r.transport.title].forEach(function (c) { row.append(el('td', c)); });
-      row.append(el('td', r.sending ? 'Sending' : r.state, 'state'));
+      row.append(el('td', r.state, 'state'));
       o.setAttribute('aria-label', 'Open ' + r.made.number);
       o.addEventListener('click', function () { if (r.sent) { follow(r); } else { worklist(r); } });
       last.append(o);
@@ -190,28 +206,27 @@
       t.append(row);
     });
     detail();
-    show(3);
   }
   function detail() {
     var host = clear($('detail')), r = current;
     host.hidden = !r || Boolean(r.sent);
     if (host.hidden) { return; }
-    host.append(el('h2', 'Referral ' + r.made.number), el('p', r.transport.title + ', ' + Math.ceil(r.made.size / 1024) + ' KB, to the bridge at ' + about.bridge + '. Nothing is sent yet.'));
+    host.append(el('h2', 'Referral ' + r.made.number), el('p', r.transport.title + ', ' + Math.ceil(r.made.size / 1024) + ' KB, to the bridge at ' + about.bridge + (r.state === 'To send' ? '. Nothing is sent yet.' : '. It is being sent.')));
     if (r.transport.not_carried) { host.append(el('p', r.transport.not_carried, 'tell')); }
     r.made.parts.forEach(function (p) { var d = el('details'); d.append(el('summary', p.name), el('pre', p.text)); host.append(d); });
     var row = el('div', null, 'row');
     row.append(button('send-referral', 'Send referral', function () { return send(r); }, true), button('back', 'Back to the chart', function () { show(2); }));
     host.append(row);
+    $('send-referral').disabled = r.state !== 'To send';
   }
   function send(r) {
-    if (r.sending) { return; }
-    r.sending = true;
+    if (r.state !== 'To send') { return; }
+    changed(r, 'Sending');
     return ask('/api/send', { number: r.made.number }).then(function (got) {
       r.sent = got;
-      r.state = got.accepted ? 'Sent' : got.accepted === null ? 'No answer yet' : 'Not taken';
-      if (current === r && !$('step-3').hidden) { return follow(r); }
-      if (!$('step-3').hidden) { worklist(); }                // the person went on to something else meanwhile
-    }).finally(function () { r.sending = false; });
+      changed(r, got.accepted ? 'Sent' : got.accepted === null ? 'No answer yet' : 'Not taken');
+      if (current === r && !$('step-3').hidden) { return follow(r); }      // else the person went on to something else
+    }, function (e) { changed(r, 'To send'); throw e; });
   }
 
   // 4. Where it is now
@@ -228,7 +243,7 @@
   function way(r, found, trouble) {
     var host = clear($('way')), sent = r.sent;
     function stop(title, words, state) { var li = el('li', null, state); li.append(el('strong', title), el('span', words)); host.append(li); }
-    stop(chart.practice.name, 'Sent ' + sent.number + ' as ' + r.transport.title + '.', 'good');
+    stop(chart.practice.name, (sent.accepted === false ? 'Tried to send ' : 'Sent ') + sent.number + ' as ' + r.transport.title + '.', sent.accepted === false ? 'unsure' : 'good');
     stop('Bridge', sent.accepted ? 'Took the referral.' + (sent.file ? ' It wrote a file: ' + sent.file : '') : sent.why, sent.accepted ? 'good' : sent.accepted === null ? 'unsure' : 'bad');
     if (sent.accepted === false) { return; }
     var last = about.server ? 'FHIR server' : 'Stored records';
@@ -240,7 +255,7 @@
   function look(r) {
     return ask('/api/follow?number=' + encodeURIComponent(r.made.number)).then(function (got) {
       var f = got.found;
-      if (f) { r.state = f.progress || f.task_status || r.state; }
+      if (f) { changed(r, f.progress || f.task_status || r.state); }
       if (current !== r) { return; }                          // another referral was opened meanwhile
       way(r, got);
       var host = clear($('stored'));
@@ -263,10 +278,15 @@
 
   $('look').addEventListener('click', function () { var r = current; busy($('look'), function () { return look(r); }); });
   $('to-list').addEventListener('click', function () { worklist(); });
+  $('open-list').addEventListener('click', function () { worklist(); });
   $('again').addEventListener('click', function () { show(1); });
   ask('/api/about').then(function (got) {
     about = got;
     $('where').textContent = 'Bridge: ' + got.bridge + (got.server ? ' | FHIR server: ' + got.server : '');
     transports();
+    var kept = [];
+    try { kept = JSON.parse(sessionStorage.getItem('referrals')) || []; } catch (e) { /* nothing was kept */ }
+    if (!kept.length) { return; }
+    return ask('/api/chart').then(function (c) { chart = c; referrals = kept.concat(); keep(); });
   }).catch(problem);
 }());

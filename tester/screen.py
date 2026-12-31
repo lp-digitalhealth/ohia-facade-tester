@@ -114,6 +114,8 @@ class Screen:
         why = None if accepted else self._why(ex, made["transport"])
         if ex.status == 200 and not accepted:
             why = "What answered is not a bridge, or not one that took this referral. Is the address of the bridge right?"
+        elif ex.status >= 500:                         # it can come from a gateway, after the bridge took it
+            accepted, why = None, why + " It may still have taken the referral. Refresh the status before you send another."
         elif ex.status == -1 and not (ex.error or "").startswith(NEVER_LEFT):
             accepted, why = None, "The bridge gave no answer in time. It may have taken the referral. Refresh the status before you send another."
         return {"number": made["number"], "accepted": accepted, "why": why, "file": self._clean(file) if isinstance(file, str) else None,

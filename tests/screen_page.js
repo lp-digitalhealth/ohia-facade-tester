@@ -29,9 +29,15 @@ try { playwright = require('playwright-core'); } catch (e) { playwright = requir
   // 1. The person goes on while the bridge is slow: the answer does not move them, and names its own transport.
   const first = await order('ccda');
   await page.dblclick('#send-referral');
+  const state = n => page.innerText(`#list tr:nth-child(${n}) .state`);
+  assert.strictEqual(await state(2), 'Sending');
+  assert(await page.isDisabled('#send-referral') && !(await page.innerText('#detail')).includes('Nothing is sent'));
+  await page.click('#list button');
+  assert(await page.isDisabled('#send-referral'), 'opened again while it is sent');
   await page.click('#back');
+  assert((await page.innerText('#order')).includes('C-CDA alone'), 'the chart names the transport');
   await page.click('#other');
-  await page.waitForTimeout(2500);
+  await page.waitForTimeout(2000);
   assert(await page.isVisible('#step-1'), 'a late answer moved the person');
 
   // 2. Refused. Nothing of the first referral stands below it.
@@ -39,12 +45,24 @@ try { playwright = require('playwright-core'); } catch (e) { playwright = requir
   await page.click('#send-referral');
   await page.waitForSelector('.way .bad');
   let way = await page.innerText('#way');
-  assert(way.includes(second) && way.includes('answered 500') && !way.includes('Took'), way);
+  assert(way.includes(second) && way.includes('answered 422') && !way.includes('Took'), way);
   assert.strictEqual(await page.innerText('#stored'), '');
   assert(await page.isHidden('#look'));
 
-  // The first one, opened from the list.
+  // The first one, opened from the list. Its lookup is slow: opening the second meanwhile shows nothing of the first.
   await page.click('#to-list');
+  assert.strictEqual(await state(3), 'Sent');
+  await page.click(`[aria-label="Open ${first}"]`);
+  await page.click('#open-list');
+  await page.click(`[aria-label="Open ${second}"]`);
+  await page.waitForTimeout(3000);
+  assert(await page.innerText('#stored') === '' && (await page.innerText('#way')).includes(second), 'a late lookup stands under another referral');
+  await page.click('#open-list');
+  assert.strictEqual(await state(3), 'requested');
+
+  // The list is still there after a reload.
+  await page.reload();
+  await page.click('#open-list');
   await page.click(`[aria-label="Open ${first}"]`);
   await page.waitForSelector('#stored-referral');
   way = await page.innerText('#way');

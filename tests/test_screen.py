@@ -101,6 +101,12 @@ class Sending(unittest.TestCase):
                 self.assertIs(accepted, answer["accepted"])
                 self.assertRegex(answer["why"], "may have taken" if accepted is None else "address")
 
+    def test_an_error_of_a_gateway_may_come_after_the_referral_was_taken(self):
+        for status in (500, 502, 504):
+            answer = self.go("ccda", Http(status, "broken"))[3]
+            self.assertIsNone(answer["accepted"])
+            self.assertRegex(answer["why"], f"answered {status}. broken It may still have taken")
+
     def test_odd_notes_do_not_break_the_answer(self):
         for notes in (5, "one note", [1, {}]):
             http, s = Http(), None
