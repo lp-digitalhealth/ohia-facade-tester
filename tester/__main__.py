@@ -1,4 +1,4 @@
-"""Command line: python -m tester list | load [USE CASE ...] | run [--case ID ...] [--out FILE] | load-into-server USE CASE ... --server URL"""
+"""Command line: python -m tester list | load [USE CASE ...] | run [--case ID ...] [--out FILE] | load-into-server USE CASE ... --server URL | screen"""
 
 from __future__ import annotations
 
@@ -32,6 +32,9 @@ def main(argv: list[str] | None = None) -> int:
     rcv = sub.add_parser("receiver", help="run the ARex receiver the arex-callback case calls back to, on a public host")
     rcv.add_argument("--listen", default="0.0.0.0:8080", help="host:port to listen on (default 0.0.0.0:8080)")
     rcv.add_argument("--public-url", required=True, help="the https address the test server will use to reach this receiver")
+    scr = sub.add_parser("screen", help="play the doctor in your browser: choose the transport, open the chart, send the referral to BRIDGE_URL, and follow it to the FHIR server at BASE_URL")
+    scr.add_argument("--port", type=int, default=8765, help="the page's port on this computer (default 8765)")
+    scr.add_argument("--no-browser", action="store_true", help="do not open the browser")
     args = parser.parse_args(argv)
 
     if args.command == "list":
@@ -40,6 +43,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "receiver":
         return _run_receiver(args)
+
+    if args.command == "screen":
+        return _run_screen(args)
 
     if args.command in ("load", "load-into-server"):
         try:
@@ -111,6 +117,36 @@ def _load_into_server(args) -> int:
     if args.use_case == ["all"]:        # the ones that have FHIR records
         use_cases = [u for u in use_cases if u == "g10" or testdata.interactions(u)]
     return 0 if load_into(args.server, use_cases, args.up_to, token=(os.environ.get("FHIR_TOKEN") or "").strip()) else 1
+
+
+def _run_screen(args) -> int:
+    import webbrowser
+
+    from . import screen
+
+    try:
+        cfg = from_env(server=bool((os.environ.get("BASE_URL") or "").strip()), bridge=True)
+        if not (cfg.api_token + cfg.bridge_token).isascii():
+            raise ConfigError("API_TOKEN or BRIDGE_TOKEN has a character that no token has, such as a curly quote. Copy it again.")
+        screen.chart()                    # says at once if UC08 is not loaded
+        server = screen.serve(cfg, args.port)
+    except (ConfigError, testdata.DataError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    except (OSError, OverflowError) as e:
+        print(f"The page can not start on port {args.port}: {e}. Choose another with --port.", file=sys.stderr)
+        return 2
+    address = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"Open {address} in your browser. Press Ctrl+C to stop.")
+    if not args.no_browser:
+        webbrowser.open(address)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
 
 
 def _run_receiver(args) -> int:
