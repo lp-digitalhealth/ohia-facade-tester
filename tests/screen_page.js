@@ -27,7 +27,7 @@ try { playwright = require('playwright-core'); } catch (e) { playwright = requir
   await page.goto(process.argv[2]);
   await page.waitForSelector('#transport-ccda');
   assert(await page.isHidden('#step-2'), 'the transport comes before the chart');
-  assert(await page.isDisabled('#transport-v2'), 'a transport that is not ready can not be chosen');
+  assert.strictEqual(await page.locator('#transports button:enabled').count(), 4, 'every transport can be chosen');
 
   // 1. The person goes on while the bridge is slow: the answer does not move them, and names its own transport.
   const first = await order('ccda');

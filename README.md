@@ -142,7 +142,7 @@ What is expected comes from the published messages. Not compared: message number
 
 You play the doctor in your browser. The page runs **on your computer**; the bridge and the FHIR server can be anywhere.
 
-1. **Choose the transport:** a C-CDA alone, a 360X package with a C-CDA, or a 360X package with a letter. An HL7 v2 message alone is shown, but the bridge does not take it yet.
+1. **Choose the transport:** a C-CDA alone, a 360X package with a C-CDA, a 360X package with a letter, or an HL7 v2 message alone. An older bridge may refuse the last one, and the page says so.
 2. **Order it from the chart** of Angela Brooks (the published records of UC08): **Add order**, type `referral`, click into **Refer to** and choose the dentist, **Accept**, **Sign order**.
 3. **Outgoing referrals:** the signed referral waits there as "To send", with what will be sent. **Send referral** sends exactly that to the bridge.
 4. **Follow it:** what the bridge answered, the referral as it is stored on the FHIR server, and the dentist's answer. **Refresh status** looks again.
@@ -163,7 +163,7 @@ In Windows PowerShell, write `$env:BRIDGE_URL = "https://your-bridge.example.org
 
 - Without `BASE_URL` the last step asks the bridge itself. A bridge behind a gateway that opens only `/360x/inbound` does not answer that.
 - The dentist's answer needs a bridge that keeps answers for the practice (`ODE_ADAPTER_IHE_TRANSPORT=mailbox`). Without it the screen shows only what the FHIR server has.
-- A C-CDA alone needs a bridge newer than 1.0.1. With an older one the page says so.
+- A C-CDA alone, and an HL7 v2 message alone, need a bridge newer than 1.0.1. With an older one the page says so.
 - **This writes.** Each send stores one invented referral, under a new number, where everybody who uses that server can see it. Use it only with test systems.
 - The page is open only to this computer. The tokens stay in the tester; the page never gets them.
 
