@@ -11,10 +11,13 @@ try { playwright = require('playwright-core'); } catch (e) { playwright = requir
   const order = async transport => {
     await page.click('#transport-' + transport);
     await page.click('#add-order');
+    await page.waitForSelector('#order-referral');            // shown before anything is typed
+    await page.fill('#order-search', 'zzz');
+    await page.waitForSelector('#order-referral', { state: 'detached' });
     await page.fill('#order-search', 'referral');
     await page.click('#order-referral');
     assert(await page.isDisabled('#accept'), 'nobody is chosen yet');
-    await page.fill('#refer-to', 'okafor');
+    assert((await page.innerText('#pick-dentist')).includes('Okafor'), 'the dentist is suggested');
     await page.click('#pick-dentist');
     await page.click('#accept');
     await page.click('#sign');
@@ -67,6 +70,14 @@ try { playwright = require('playwright-core'); } catch (e) { playwright = requir
   await page.waitForSelector('#stored-referral');
   way = await page.innerText('#way');
   assert(way.includes(first + ' as C-CDA alone') && way.includes('Took the referral'), way);
+
+  assert(way.includes('No answer yet') && !(await page.$('.answer')), way);
+  await page.click('#look');                               // meanwhile the dentist accepted
+  await page.waitForSelector('.answer');
+  way = await page.innerText('#way');
+  assert(/Northside Health Center\s+Accepted, /.test(way) && !way.includes('No answer yet'), way);
+  await page.click('.answer summary');
+  assert((await page.innerText('.answer pre')).startsWith('MSH|'), 'the message itself');
 
   // 3. No answer in time, but taken.
   await page.click('#again');

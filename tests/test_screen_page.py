@@ -1,5 +1,6 @@
 """The page itself, in a browser: needs Node.js, playwright-core and Chrome. Without them it is skipped, unless SCREEN_BROWSER=required."""
 
+import base64
 import json
 import os
 import re
@@ -32,7 +33,7 @@ class Http:
     """The first send is slow, the second is refused, the third gets no answer although it was taken."""
 
     def __init__(self):
-        self.sent, self.taken = [], {}
+        self.sent, self.taken, self.asked = [], {}, {}
         self.looks, self.slow = 0, (1, 2)          # the first lookup, of two searches, is slow
 
     def request(self, method, url, *, headers=None, body=None, bearer=None):
@@ -46,6 +47,12 @@ class Http:
                 return ex(422, {"detail": "broken"})
             self.taken[number] = True
             return ex(-1, None, error="TimeoutError: timed out") if len(self.sent) == 3 else ex(200, {"referral_id": number, "loss_notes": []})
+        if "/360x/outbox/" in url:                 # the dentist answers after the second time that somebody asks
+            number = url.rpartition("/")[2]
+            self.asked[number] = self.asked.get(number, 0) + 1
+            answer = xdm.with_number((screen.testdata.use_case_folder("uc08") / "360x/uc08-kidney/04-accept/package.zip").read_bytes(), "REF-2027-008", number)
+            return ex(200, {"messages": [] if self.asked[number] < 3 else [
+                {"at": "2027-01-02T10:00:00+00:00", "event": "accept", "package": {"content_type": "application/zip", "content": base64.b64encode(answer).decode()}}]})
         self.looks += 1
         if self.looks in self.slow:
             time.sleep(1.2)

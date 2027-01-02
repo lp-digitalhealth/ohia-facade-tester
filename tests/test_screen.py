@@ -1,5 +1,6 @@
 """The medical record screen: what it sends, what it says, and who can ask."""
 
+import base64
 import http.client
 import json
 import re
@@ -21,7 +22,7 @@ class Http:
 
     def __init__(self, status=200, detail="", stored=True):
         self.status, self.detail, self.stored, self.sent, self.number = status, detail, stored, [], ""
-        self.odd = None
+        self.odd, self.answers, self.outbox = None, None, 404
 
     def request(self, method, url, *, headers=None, body=None, bearer=None):
         self.sent.append((method, url, headers, body, bearer))
@@ -31,6 +32,8 @@ class Http:
                 return self.odd if isinstance(self.odd, Exchange) else ex(200, self.odd)
             return ex(200, {"referral_id": self.number, "loss_notes": ["A note " + TOKENS[0]]}) if self.status == 200 else ex(self.status, {"detail": self.detail})
         entries = []
+        if url.startswith(BRIDGE + "/360x/outbox/"):
+            return ex(self.outbox, {"detail": "says why."}) if self.answers is None else ex(200, {"messages": self.answers})
         if url.startswith(BRIDGE):
             return ex(200, {"resources": [{"resourceType": "Task", "id": "9", "status": "requested", "identifier": [{"value": self.number}]}] if self.stored else []})
         if self.stored:
@@ -147,6 +150,33 @@ class Sending(unittest.TestCase):
         for odd in ("", "REF-1&_count=9", "../metadata"):
             with self.assertRaises(screen.ScreenError):
                 s.follow(odd)
+
+    def test_the_dentists_answer_is_collected(self):
+        s, http, shown, _ = self.go("ccda")
+        number = shown["number"]
+        self.assertIsNone(s.follow(number)["answers"])             # a bridge that keeps none, or an older one
+        for status, why in ((409, "answered 409. says why"), (502, "answered 502. says why"), (-1, "did not answer")):       # not the same as "no answer yet"
+            http.outbox = status
+            told, = s.follow(number)["answers"]
+            self.assertRegex(told["title"], "could not be collected.*" + why)
+            self.assertFalse(told["good"])
+        http.answers = []
+        self.assertEqual([], s.follow(number)["answers"])
+        folder = screen.testdata.use_case_folder("uc08") / "360x/uc08-kidney"
+        published = (folder / "04-accept/package.zip").read_bytes()
+        kept = lambda package, event="accept": {"at": "2027-01-02T10:00:00+00:00", "event": event, "transaction": "PCC-55",
+                                                "package": {"content_type": "application/zip", "encoding": "base64", "content": base64.b64encode(package).decode()}}
+        declined = (folder / "08a-decline/package.zip").read_bytes()
+        http.answers = [kept(xdm.with_number(published, PUBLISHED, number)), kept(xdm.with_number(declined, PUBLISHED, number), "decline"), kept(published), kept(b"no zip"), {"odd": 1}, None]
+        got = s.follow(number)["answers"]
+        self.assertEqual([("Accepted", True), ("Declined", False)], [(a["title"], a["good"]) for a in got[:2]])
+        self.assertTrue(got[0]["message"].startswith("MSH|") and number in got[0]["message"] and "\r" not in got[0]["message"])
+        http.answers = [kept(xdm.with_number((folder / "05-appointment-booked/package.zip").read_bytes(), PUBLISHED, number), "appointment-booked")]
+        self.assertEqual("Appointment booked", s.follow(number)["answers"][0]["title"])
+        for odd in got[2:]:                                        # another referral's, or nothing that can be read
+            self.assertEqual((None, False), (odd["message"], odd["good"]))
+        asked, = {(url, bearer) for _, url, _, _, bearer in http.sent if "/outbox/" in url}
+        self.assertEqual((f"{BRIDGE}/360x/outbox/{number}", TOKENS[0]), asked)
 
     def test_without_a_server_the_bridge_is_asked(self):
         http = Http()
