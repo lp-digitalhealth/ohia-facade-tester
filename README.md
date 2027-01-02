@@ -163,7 +163,7 @@ In Windows PowerShell, write `$env:BRIDGE_URL = "https://your-bridge.example.org
 
 - Without `BASE_URL` the last step asks the bridge itself. A bridge behind a gateway that opens only `/360x/inbound` does not answer that.
 - The dentist's answer needs a bridge that keeps answers for the practice (`ODE_ADAPTER_IHE_TRANSPORT=mailbox`). Without it the screen shows only what the FHIR server has.
-- A C-CDA alone needs a bridge newer than 1.0.1. With an older one the page says so.
+- A C-CDA alone, and an HL7 v2 message alone, need a bridge newer than 1.0.1. With an older one the page says so.
 - **This writes.** Each send stores one invented referral, under a new number, where everybody who uses that server can see it. Use it only with test systems.
 - The page is open only to this computer. The tokens stay in the tester; the page never gets them.
 
