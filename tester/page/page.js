@@ -52,7 +52,6 @@
       var b = el('button');
       b.id = 'transport-' + t.id;
       b.append(el('strong', t.title), el('span', t.what));
-      if (!t.ready) { b.disabled = true; b.append(el('em', 'Not ready: the bridge does not take this yet.')); }
       b.addEventListener('click', function () { chosen = t; busy(b, open); });
       host.append(b);
     });

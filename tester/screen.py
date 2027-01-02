@@ -29,15 +29,16 @@ SAFE = {"Content-Security-Policy": "default-src 'none'; script-src 'self'; style
 MOST_HELD = 20
 NEVER_LEFT = ("ConnectionRefusedError", "gaierror", "SSL")          # what failed before the referral was sent
 
-# How a practice sends its referral. `form`: the published message it is made from. `ready`: a bridge can take it.
+# How a practice sends its referral. `form`: the published message it is made from.
 TRANSPORTS: dict[str, dict[str, Any]] = {
-    "ccda": {"title": "C-CDA alone", "what": "Only the clinical document, as a practice sends it by secure email.", "form": "coded", "ready": True,
+    "ccda": {"title": "C-CDA alone", "what": "Only the clinical document, as a practice sends it by secure email.", "form": "coded",
              "not_carried": "A document alone has no order. The date to be seen by and the insurance do not reach the dentist as data. The dentist is told."},
-    "package": {"title": "360X package with a C-CDA", "what": "An HL7 v2 order and the clinical document, in one ZIP file.", "form": "coded", "ready": True,
+    "package": {"title": "360X package with a C-CDA", "what": "An HL7 v2 order and the clinical document, in one ZIP file.", "form": "coded",
                 "not_carried": None},
-    "letter": {"title": "360X package with a letter", "what": "An HL7 v2 order and a plain letter that only a person can read.", "form": "plain letter", "ready": True,
+    "letter": {"title": "360X package with a letter", "what": "An HL7 v2 order and a plain letter that only a person can read.", "form": "plain letter",
                "not_carried": f"Problems, medications and allergies are only in the letter. The letter is sent as published and still names {NUMBER}."},
-    "v2": {"title": "HL7 v2 message alone", "what": "Only the order. No document.", "form": "coded", "ready": False, "not_carried": None},
+    "v2": {"title": "HL7 v2 message alone", "what": "Only the order, as a file: who, why, by when, and the insurance.", "form": "coded",
+           "not_carried": "An order alone has no clinical document. Problems, medications and allergies do not reach the dentist. The dentist is told."},
 }
 
 ANSWERS = {"accept": "Accepted", "decline": "Declined", "interim": "Interim result", "outcome": "Final result", "cancel-confirmed": "Cancellation confirmed",
@@ -72,14 +73,13 @@ def build(transport: str, number: str) -> dict[str, Any]:
     chosen = TRANSPORTS.get(transport)
     if not chosen:
         raise ScreenError("There is no such transport.")
-    if not chosen["ready"]:
-        raise ScreenError("The bridge does not take this transport yet.")
     packed = package(FORMS[chosen["form"]], number)
     read = xdm.read(packed)
     (name, document), = read.documents.items()
     parts = [] if transport == "ccda" else [{"name": "HL7 v2 order", "text": re.sub(r"\r\n?", "\n", read.message)}]
-    parts.append({"name": "Letter" if transport == "letter" else "C-CDA document", "text": document.decode("utf-8")})
-    data, kind = (document, "application/xml") if transport == "ccda" else (packed, "application/zip")
+    if transport != "v2":
+        parts.append({"name": "Letter" if transport == "letter" else "C-CDA document", "text": document.decode("utf-8")})
+    data, kind = {"ccda": (document, "application/xml"), "v2": (read.message.encode("utf-8"), "application/hl7-v2")}.get(transport, (packed, "application/zip"))
     return {"number": number, "transport": transport, "data": data, "type": kind, "size": len(data), "parts": parts}
 
 
@@ -94,7 +94,7 @@ class Screen:
     def about(self) -> dict[str, Any]:
         host = lambda url: urllib.parse.urlsplit(url).netloc.rpartition("@")[2]
         return {"bridge": host(self.cfg.bridge_url), "server": host(self.cfg.base_url) or None,
-                "transports": [{"id": k} | {n: v[n] for n in ("title", "what", "ready", "not_carried")} for k, v in TRANSPORTS.items()]}
+                "transports": [{"id": k} | {n: v[n] for n in ("title", "what", "not_carried")} for k, v in TRANSPORTS.items()]}
 
     def prepare(self, asked: dict[str, Any]) -> dict[str, Any]:
         made = build(str(asked.get("transport")), new_number())
@@ -198,8 +198,8 @@ class Screen:
             return f"{of} did not answer. Is it running, and is its address right?"
         if ex.status == 401:
             return f"{of} refused the token."
-        if transport == "ccda" and ex.status == 422 and detail.startswith("Expecting value"):      # it tried to read the document as JSON
-            return "This bridge is a version that does not take a C-CDA alone yet. Choose a 360X package, or update the bridge."
+        if transport in ("ccda", "v2") and ex.status == 422 and detail.startswith(("Expecting value", "an XDM package is a ZIP file", "the package cannot be opened")):
+            return f"This bridge is a version that does not take {'a C-CDA' if transport == 'ccda' else 'an HL7 v2 message'} alone yet. Choose a 360X package, or update the bridge."
         return f"{of} answered {ex.status}. {detail}".strip()
 
 

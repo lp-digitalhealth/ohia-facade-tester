@@ -77,9 +77,18 @@ class Sending(unittest.TestCase):
                 self.assertEqual(["HL7 v2 order", last], [p["name"] for p in shown["parts"]])
                 self.assertEqual([shown["parts"][1]["text"]], [d.decode() for d in read.documents.values()])
 
-    def test_what_is_not_ready_or_not_there_is_not_sent(self):
+    def test_the_order_alone_is_the_published_one_under_a_new_number(self):
+        _, http, shown, answer = self.go("v2")
+        (_, _, headers, body, bearer), = http.sent
+        self.assertEqual(("application/hl7-v2", TOKENS[0], True), (headers["Content-Type"], bearer, answer["accepted"]))
+        published = (screen.testdata.use_case_folder("uc08") / "360x/uc08-kidney/01-request-coded/message.hl7").read_bytes()
+        self.assertEqual(published.replace(PUBLISHED.encode(), shown["number"].encode()), body)
+        self.assertEqual(["HL7 v2 order"], [p["name"] for p in shown["parts"]])
+        self.assertEqual(body.decode().splitlines(), shown["parts"][0]["text"].splitlines())
+
+    def test_what_is_not_there_is_not_sent(self):
         http = Http()
-        for transport, why in (("v2", "does not take this transport yet"), ("fax", "no such transport"), (None, "no such transport")):
+        for transport, why in (("fax", "no such transport"), (None, "no such transport")):
             with self.assertRaisesRegex(screen.ScreenError, why):
                 made(http).prepare({"transport": transport})
         with self.assertRaisesRegex(screen.ScreenError, "not prepared"):
@@ -87,6 +96,8 @@ class Sending(unittest.TestCase):
         self.assertEqual([], http.sent)
 
     def test_a_refusal_is_told_without_the_token(self):
+        for odd in ("Expecting value: line 1 column 1 (char 0)", "an XDM package is a ZIP file"):
+            self.assertRegex(self.go("v2", Http(422, odd))[3]["why"], "does not take an HL7 v2 message alone yet")
         for http, why in ((Http(401), "refused the token"), (Http(422, "Expecting value: line 1 column 1 (char 0)"), "a version that does not take a C-CDA alone"),
                           (Http(422, f"about different patients {TOKENS[0]}"), r"answered 422. about different patients \*\*\*")):
             answer = self.go("ccda", http)[3]
