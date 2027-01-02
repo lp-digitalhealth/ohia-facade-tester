@@ -148,14 +148,16 @@ class Screen:
         """The dentist's answers, collected from the bridge as the practice's mailbox would get them. None: this bridge keeps none."""
         ex = self.http.request("GET", f"{self.cfg.bridge_url}/360x/outbox/{number}", headers={"Accept": "application/json"}, bearer=self.cfg.bridge_token)
         said = ex.json()
-        if ex.status != 200 or not isinstance(said, dict) or not isinstance(said.get("messages"), list):
+        if ex.status in (401, 404, 405):               # no mailbox, an older bridge, or a gateway that does not open this. A wrong token shows when sending
             return None
+        if ex.status != 200 or not isinstance(said, dict) or not isinstance(said.get("messages"), list):
+            return [{"title": "The answers could not be collected. " + self._why(ex).rstrip("."), "good": False, "at": None, "message": None}]
         out = []
         for m in said["messages"]:
             try:
                 package = m["package"]
                 text = xdm.read(base64.b64decode(package["content"])).message if package["content_type"] == "application/zip" else package["content"]["hl7v2"]
-                ours = text.startswith("MSH|") and number in re.findall(r"(?m)^ORC\|[^|]*\|([^|^\r\n]*)", text.replace("\r", "\n"))
+                ours = text.startswith("MSH|") and number in [xdm.field(text, s, n, 1) for s, n in (("ORC", 2), ("SCH", 26))]
                 event, at = str(m["event"]), str(m["at"])
             except (xdm.PackageError, KeyError, TypeError, ValueError, AttributeError):
                 ours = False

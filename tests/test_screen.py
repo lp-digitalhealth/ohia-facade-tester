@@ -22,7 +22,7 @@ class Http:
 
     def __init__(self, status=200, detail="", stored=True):
         self.status, self.detail, self.stored, self.sent, self.number = status, detail, stored, [], ""
-        self.odd, self.answers = None, None
+        self.odd, self.answers, self.outbox = None, None, 404
 
     def request(self, method, url, *, headers=None, body=None, bearer=None):
         self.sent.append((method, url, headers, body, bearer))
@@ -33,7 +33,7 @@ class Http:
             return ex(200, {"referral_id": self.number, "loss_notes": ["A note " + TOKENS[0]]}) if self.status == 200 else ex(self.status, {"detail": self.detail})
         entries = []
         if url.startswith(BRIDGE + "/360x/outbox/"):
-            return ex(404, {"detail": "keeps none"}) if self.answers is None else ex(200, {"messages": self.answers})
+            return ex(self.outbox, {"detail": "says why."}) if self.answers is None else ex(200, {"messages": self.answers})
         if url.startswith(BRIDGE):
             return ex(200, {"resources": [{"resourceType": "Task", "id": "9", "status": "requested", "identifier": [{"value": self.number}]}] if self.stored else []})
         if self.stored:
@@ -155,6 +155,11 @@ class Sending(unittest.TestCase):
         s, http, shown, _ = self.go("ccda")
         number = shown["number"]
         self.assertIsNone(s.follow(number)["answers"])             # a bridge that keeps none, or an older one
+        for status, why in ((409, "answered 409. says why"), (502, "answered 502. says why"), (-1, "did not answer")):       # not the same as "no answer yet"
+            http.outbox = status
+            told, = s.follow(number)["answers"]
+            self.assertRegex(told["title"], "could not be collected.*" + why)
+            self.assertFalse(told["good"])
         http.answers = []
         self.assertEqual([], s.follow(number)["answers"])
         folder = screen.testdata.use_case_folder("uc08") / "360x/uc08-kidney"
@@ -166,6 +171,8 @@ class Sending(unittest.TestCase):
         got = s.follow(number)["answers"]
         self.assertEqual([("Accepted", True), ("Declined", False)], [(a["title"], a["good"]) for a in got[:2]])
         self.assertTrue(got[0]["message"].startswith("MSH|") and number in got[0]["message"] and "\r" not in got[0]["message"])
+        http.answers = [kept(xdm.with_number((folder / "05-appointment-booked/package.zip").read_bytes(), PUBLISHED, number), "appointment-booked")]
+        self.assertEqual("Appointment booked", s.follow(number)["answers"][0]["title"])
         for odd in got[2:]:                                        # another referral's, or nothing that can be read
             self.assertEqual((None, False), (odd["message"], odd["good"]))
         asked, = {(url, bearer) for _, url, _, _, bearer in http.sent if "/outbox/" in url}
