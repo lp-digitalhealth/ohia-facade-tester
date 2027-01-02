@@ -102,12 +102,12 @@
     function look() {
       var typed = input.value.trim().toLowerCase();
       clear(found);
-      if (!typed) { return; }
       var good = results.filter(function (r) { return (r.title + ' ' + r.about).toLowerCase().indexOf(typed) >= 0; });
       good.forEach(function (r) { var b = button(r.id, '', r.pick); b.className = 'pick'; b.append(el('strong', r.title), el('span', r.about)); found.append(b); });
       if (!good.length) { found.append(el('p', 'Nothing found.')); }
     }
     input.addEventListener('input', look);
+    input.addEventListener('focus', look);                   // what can be chosen shows before anything is typed
     box.append(field(name, input), found);
     return box;
   }
@@ -249,7 +249,13 @@
     var last = about.server ? 'FHIR server' : 'Stored records';
     if (trouble) { stop(last, trouble, 'bad'); return; }
     if (!found) { stop(last, 'Looking.', ''); return; }
-    if (found.found) { stop(last, 'The referral is on ' + found.where + '.', 'good'); return; }
+    if (found.found) {
+      stop(last, 'The referral is on ' + found.where + '.', 'good');
+      if (!found.answers) { return; }                        // this bridge keeps no answers for the practice
+      if (!found.answers.length) { stop(chart.dentist_practice.name, 'No answer yet.', ''); }
+      found.answers.forEach(function (a) { stop(chart.dentist_practice.name, a.title + (a.at ? ', ' + new Date(a.at).toLocaleString() : '') + '.', a.good ? 'good' : 'bad'); });
+      return;
+    }
     stop(last, 'The referral is not on ' + found.where + '.' + (sent.file ? ' The bridge writes files and is not connected to the FHIR server.' : found.hint ? ' ' + found.hint : ' If the bridge\'s setting ODE_ADAPTER_DRY_RUN is true, or it is not connected to this server, it stores nothing here.'), 'bad');
   }
   function look(r) {
@@ -266,6 +272,11 @@
         ['See by', f.seen_by || 'Not given'], ['Problems linked to the referral', String(f.problems)], ['Insurance linked to the referral', String(f.insurance)],
         ['Referral', [f.request_status, f.request_at].filter(Boolean).join(', ')], ['Task', [f.task_status, f.progress, f.task_at].filter(Boolean).join(', ')], ['Patient record', f.patient_at]]));
       host.append(box);
+      (got.answers || []).filter(function (a) { return a.message; }).forEach(function (a) {
+        var d = el('details', null, 'answer');
+        d.append(el('summary', 'The dentist\'s answer as it came back, HL7 v2 in a 360X package: ' + a.title), el('pre', a.message));
+        host.append(d);
+      });
     }).catch(function (e) { if (current === r) { clear($('stored')); way(r, null, e.message); } });
   }
   function notes(r) {

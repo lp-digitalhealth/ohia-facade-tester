@@ -21,7 +21,7 @@ It is deployed **separately** from the server it tests.
 | `hie-referral` case (7 steps, UC03 interaction 1) | Built. Plays the **medical sender** through the server's HIE seat. Run on one machine against the **real server jar** (`main` as of 2026-11-30, with a stand-in HAPI): 7 of 7. Since then also run against a real HAPI in the server repository's build (see below the table). **Not run against the live server.** |
 | `closing-loop` case (9 steps) | Built, unit tested. Run on 2026-12-22 against the whole server as `deploy/` installs it (Caddy, HAPI, PostgreSQL, server jar from `main`) on one machine: 9 of 9. Also run in the server repository's build (see below the table). **Not** run against the live server |
 | `bridge` case (16 steps, UC08) | Built. Tests a team's own 360X bridge, and needs no test server. Run against the released bridge 1.0.0 in every build here, also with the bridge broken on purpose at each step |
-| Medical record screen (`python -m tester screen`, UC08) | Built, unit tested. Run in a browser against the bridge and a small stand-in for the FHIR server on one machine. **Not** run against the live server |
+| Medical record screen (`python -m tester screen`, UC08) | Built, unit tested. A C-CDA alone was sent from a workstation to the live server on 2027-01-02 and stored there. The two packages and the dentist's answer were run only against the bridge and a small stand-in for the FHIR server |
 | ARex receiver (`python -m tester receiver`) | Built and unit tested. **Not deployed**: it needs a public https host |
 | GitHub Actions in this repository | The unit tests run on every pull request and on `main` (`.github/workflows/ci.yml`) |
 | Teaching site, second-VM automation | Not built yet |
@@ -143,9 +143,10 @@ What is expected comes from the published messages. Not compared: message number
 You play the doctor in your browser. The page runs **on your computer**; the bridge and the FHIR server can be anywhere.
 
 1. **Choose the transport:** a C-CDA alone, a 360X package with a C-CDA, or a 360X package with a letter. An HL7 v2 message alone is shown, but the bridge does not take it yet.
-2. **Order it from the chart** of Angela Brooks (the published records of UC08): **Add order**, type `referral`, choose who to refer to, **Accept**, **Sign order**.
+2. **Order it from the chart** of Angela Brooks (the published records of UC08): **Add order**, type `referral`, click into **Refer to** and choose the dentist, **Accept**, **Sign order**.
 3. **Outgoing referrals:** the signed referral waits there as "To send", with what will be sent. **Send referral** sends exactly that to the bridge.
-4. **Follow it:** what the bridge answered, and the referral as it is stored on the FHIR server. **Refresh status** looks again.
+4. **Follow it:** what the bridge answered, the referral as it is stored on the FHIR server, and the dentist's answer. **Refresh status** looks again.
+5. **Answer it as the dentist:** on the server's page (`/viewer/`), **Receiving practice**, open the referral, **Accept referral**. Then **Refresh status** on your screen: it collects the 360X answer from the bridge and shows "Accepted".
 
 The steps follow what hospitals' public training sheets show for common record systems: order, details, sign, then a list of referrals to send. It is no copy of a product.
 
@@ -161,6 +162,7 @@ python -m tester screen
 In Windows PowerShell, write `$env:BRIDGE_URL = "https://your-bridge.example.org"` in place of `export`, and the same for the others.
 
 - Without `BASE_URL` the last step asks the bridge itself. A bridge behind a gateway that opens only `/360x/inbound` does not answer that.
+- The dentist's answer needs a bridge that keeps answers for the practice (`ODE_ADAPTER_IHE_TRANSPORT=mailbox`). Without it the screen shows only what the FHIR server has.
 - A C-CDA alone needs a bridge newer than 1.0.1. With an older one the page says so.
 - **This writes.** Each send stores one invented referral, under a new number, where everybody who uses that server can see it. Use it only with test systems.
 - The page is open only to this computer. The tokens stay in the tester; the page never gets them.

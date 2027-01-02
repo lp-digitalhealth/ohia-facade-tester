@@ -6,6 +6,7 @@ never gets them. The patient is UC08's, from the published records; nothing is a
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -38,6 +39,9 @@ TRANSPORTS: dict[str, dict[str, Any]] = {
                "not_carried": f"Problems, medications and allergies are only in the letter. The letter is sent as published and still names {NUMBER}."},
     "v2": {"title": "HL7 v2 message alone", "what": "Only the order. No document.", "form": "coded", "ready": False, "not_carried": None},
 }
+
+ANSWERS = {"accept": "Accepted", "decline": "Declined", "interim": "Interim result", "outcome": "Final result", "cancel-confirmed": "Cancellation confirmed",
+           "appointment-booked": "Appointment booked", "appointment-moved": "Appointment moved", "appointment-cancelled": "Appointment cancelled", "no-show": "The patient did not come"}
 
 
 class ScreenError(Exception):
@@ -137,8 +141,27 @@ class Screen:
             found = story([r for r in resources if isinstance(r, dict)], number)
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             raise ScreenError(f"The records on {where} could not be read: they are not FHIR as expected.") from None
-        return {"number": number, "where": where, "found": found and {k: self._clean(v) if isinstance(v, str) else v for k, v in found.items()},
+        return {"number": number, "where": where, "answers": self._answers(number), "found": found and {k: self._clean(v) if isinstance(v, str) else v for k, v in found.items()},
                 "hint": None if found or self.cfg.base_url else NOTHING_THERE}
+
+    def _answers(self, number: str) -> list[dict[str, Any]] | None:
+        """The dentist's answers, collected from the bridge as the practice's mailbox would get them. None: this bridge keeps none."""
+        ex = self.http.request("GET", f"{self.cfg.bridge_url}/360x/outbox/{number}", headers={"Accept": "application/json"}, bearer=self.cfg.bridge_token)
+        said = ex.json()
+        if ex.status != 200 or not isinstance(said, dict) or not isinstance(said.get("messages"), list):
+            return None
+        out = []
+        for m in said["messages"]:
+            try:
+                package = m["package"]
+                text = xdm.read(base64.b64decode(package["content"])).message if package["content_type"] == "application/zip" else package["content"]["hl7v2"]
+                ours = text.startswith("MSH|") and number in re.findall(r"(?m)^ORC\|[^|]*\|([^|^\r\n]*)", text.replace("\r", "\n"))
+                event, at = str(m["event"]), str(m["at"])
+            except (xdm.PackageError, KeyError, TypeError, ValueError, AttributeError):
+                ours = False
+            out.append({"title": ANSWERS.get(event, self._clean(event)), "good": event != "decline", "at": self._clean(at), "message": self._clean(re.sub(r"\r\n?", "\n", text))} if ours else
+                       {"title": "An answer that can not be read, or that is about another referral", "good": False, "at": None, "message": None})
+        return out
 
     def _on_the_server(self, number: str) -> list[dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
